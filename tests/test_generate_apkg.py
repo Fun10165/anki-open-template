@@ -187,11 +187,11 @@ class ImportSafetyTests(unittest.TestCase):
                 f"{path.name} produced a note with the wrong field count",
             )
 
-    def test_rust_generator_import_has_no_write_side_effect(self) -> None:
-        output = ROOT / "anki-Rust-第一章-入门指南.apkg"
-        before = output.stat().st_mtime_ns if output.exists() else None
-        runpy.run_path(str(SCRIPTS / "generate_rust_ch1_apkg.py"), run_name="generator_import_test")
-        after = output.stat().st_mtime_ns if output.exists() else None
+    def test_generator_imports_have_no_write_side_effect(self) -> None:
+        before = {p.name: p.stat().st_mtime_ns for p in ROOT.glob("*.apkg")}
+        for path in sorted(SCRIPTS.glob("generate*_apkg.py")):
+            runpy.run_path(str(path), run_name=f"import_check_{path.stem}")
+        after = {p.name: p.stat().st_mtime_ns for p in ROOT.glob("*.apkg")}
         self.assertEqual(after, before)
 
 

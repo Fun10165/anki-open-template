@@ -7,6 +7,7 @@ const SCRIPT_PLACEHOLDER = "/*__SCRIPT__*/";
 const SCRIPT_PLACEHOLDER_PATTERN = /\/\*__SCRIPT__\*\//g;
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const checkOnly = process.argv.includes("--check");
 
 function assertSingleScriptPlaceholder(template, templatePath) {
   const count = template.match(SCRIPT_PLACEHOLDER_PATTERN)?.length ?? 0;
@@ -45,6 +46,22 @@ async function render(name) {
   ]);
   assertSingleScriptPlaceholder(template, templatePath);
   const rendered = template.replace(SCRIPT_PLACEHOLDER, script);
+  if (checkOnly) {
+    let current = "";
+    try {
+      current = await fs.readFile(outputPath, "utf8");
+    } catch {
+      throw new Error(
+        `${name}.html is missing. Run "npm run build" to generate it from src/ and templates/.`,
+      );
+    }
+    if (current !== rendered) {
+      throw new Error(
+        `${name}.html is out of sync with src/${name}.ts and templates/${name}.template.html. Never hand-edit generated HTML; run "npm run build".`,
+      );
+    }
+    return;
+  }
   await fs.writeFile(outputPath, rendered, "utf8");
 }
 
