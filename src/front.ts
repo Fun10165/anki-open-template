@@ -1,14 +1,22 @@
 import {
   DEFAULT_SETTINGS,
+  SHORTCUTS,
   STORAGE_KEYS,
+  type ConfidenceLevel,
   type Mask,
   type MindmapNode,
   type Settings,
   byId,
   cardStateKey,
+  clearSessionState,
+  closeShortcutHelpModal,
   escapeAttribute,
   escapeHtml,
+  extractUmbilical,
   flagMapToList,
+  getPortalState,
+  isEditableTarget,
+  isShortcutHelpOpen,
   listToFlagMap,
   loadSessionState,
   loadSettings,
@@ -17,17 +25,21 @@ import {
   normalizeMasks,
   normalizeMathHtml,
   normalizeOcclusionImageHtml,
+  normalizeShortcutKey,
   queueMathTypeset,
   readFields,
+  registerKeydownHandler,
   renderCloze,
   renderInlineCloze,
   renderTags,
+  resolveQuestionVariant,
   revealAnswer,
   saveSessionState,
   saveSettings,
   setTheme,
   sortMasks,
   splitItems,
+  toggleShortcutHelpModal,
   trim,
 } from "./shared";
 
@@ -41,18 +53,42 @@ interface FrontState {
   fillDraft: Record<string, string>;
   visibleMasks: Record<string, boolean>;
   optionOrder: string[];
+  confidence: ConfidenceLevel | "";
 }
 
 const card = normalizeCard(readFields());
 const settings = loadSettings();
 const stateKey = cardStateKey(card);
+const umbilical = extractUmbilical(card.extra);
+const portalState = getPortalState();
+const resolvedQuestion = resolveQuestionVariant(card, stateKey, "front");
+const savedConfidenceRaw = loadSessionState(STORAGE_KEYS.confidencePrefix, stateKey, "");
+const savedConfidence: ConfidenceLevel | "" =
+  savedConfidenceRaw === "high" || savedConfidenceRaw === "medium" || savedConfidenceRaw === "low"
+    ? savedConfidenceRaw
+    : "";
 const state: FrontState = {
   selectedMap: listToFlagMap(splitItems(loadSessionState(STORAGE_KEYS.selectedPrefix, stateKey, ""))),
   fillDraft: parseDraft(loadSessionState(STORAGE_KEYS.fillPrefix, stateKey, "{}")),
   visibleMasks: listToFlagMap(splitItems(loadSessionState(STORAGE_KEYS.occlusionPrefix, stateKey, ""))),
   optionOrder: splitItems(loadSessionState(STORAGE_KEYS.orderPrefix, stateKey, "")),
+  confidence: savedConfidence,
 };
-let choiceOptionsVisible = settings.choiceDisplay === "immediate" || flagMapToList(state.selectedMap).length > 0;
+
+function isStabilityScaffoldActive(): boolean {
+  return (
+    settings.choiceDisplay === "immediate"
+    && card.kind === "choice"
+    && !umbilical.disableScaffold
+    && (portalState?.stability ?? 0) >= 21
+  );
+}
+
+function effectiveChoiceDisplay(): Settings["choiceDisplay"] {
+  return isStabilityScaffoldActive() ? "manual" : settings.choiceDisplay;
+}
+
+let choiceOptionsVisible = effectiveChoiceDisplay() === "immediate" || flagMapToList(state.selectedMap).length > 0;
 let choiceRevealTimer: number | undefined;
 
 function parseDraft(raw: string): Record<string, string> {
@@ -66,6 +102,16 @@ function parseDraft(raw: string): Record<string, string> {
 function renderHeader(): void {
   byId("card-id").textContent = `#${card.id}`;
   byId("card-type").textContent = settings.showType ? card.label : "";
+  const badge = document.getElementById("variant-badge");
+  if (badge) {
+    if (resolvedQuestion.variantTotal > 1) {
+      badge.textContent = `变体 ${resolvedQuestion.variantIndex + 1}/${resolvedQuestion.variantTotal}`;
+      badge.className = "variant-badge";
+    } else {
+      badge.textContent = "";
+      badge.className = "variant-badge hidden";
+    }
+  }
   byId("deck-name").textContent = settings.showDeck ? card.deck : "";
   byId("tag-bar").innerHTML = renderTags(card.tags);
 }
@@ -73,8 +119,8 @@ function renderHeader(): void {
 function renderPrompt(): void {
   const prompt = byId("prompt");
   prompt.innerHTML = card.kind === "fill"
-    ? renderCloze(card.question, "front", settings.fillMode, state.fillDraft)
-    : normalizeMathHtml(card.question);
+    ? renderCloze(resolvedQuestion.question, "front", settings.fillMode, state.fillDraft)
+    : normalizeMathHtml(resolvedQuestion.question);
 }
 
 function persistSelectedMap(): void {
@@ -138,7 +184,7 @@ function clearChoiceRevealTimer(): void {
 
 function resetChoiceVisibility(): void {
   clearChoiceRevealTimer();
-  choiceOptionsVisible = settings.choiceDisplay === "immediate" || countSelected() > 0;
+  choiceOptionsVisible = effectiveChoiceDisplay() === "immediate" || countSelected() > 0;
 }
 
 function showChoiceOptions(focusFirst: boolean): void {
@@ -152,13 +198,18 @@ function showChoiceOptions(focusFirst: boolean): void {
 
 function renderChoice(): void {
   clearChoiceRevealTimer();
-  if (!choiceOptionsVisible && settings.choiceDisplay === "manual") {
-    byId("front-interaction").innerHTML = '<div class="choice-gate" role="status" aria-live="polite"><div class="choice-gate-message">请先在心中作答，再手动显示选项。</div></div>';
-    byId("front-controls").innerHTML = '<button class="ghost-button" id="choice-reveal" type="button">显示选项</button>';
+  const displayMode = effectiveChoiceDisplay();
+  if (!choiceOptionsVisible && displayMode === "manual") {
+    const scaffolded = isStabilityScaffoldActive();
+    const message = scaffolded
+      ? `稳定度已达 ${Math.round(portalState?.stability ?? 0)} 天 · 先在脑中回想，再手动显示选项。`
+      : "请先在心中作答，再手动显示选项。";
+    byId("front-interaction").innerHTML = `<div class="choice-gate" role="status" aria-live="polite"><div class="choice-gate-message">${escapeHtml(message)}</div></div>`;
+    byId("front-controls").innerHTML = `<button class="ghost-button" id="choice-reveal" type="button" data-kbd="${SHORTCUTS.front.choiceReveal.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.choiceReveal}">显示选项</button>`;
     byId<HTMLButtonElement>("choice-reveal").onclick = () => showChoiceOptions(true);
     return;
   }
-  if (!choiceOptionsVisible && settings.choiceDisplay === "delay" && settings.choiceDelayMs > 0) {
+  if (!choiceOptionsVisible && displayMode === "delay" && settings.choiceDelayMs > 0) {
     byId("front-interaction").innerHTML = `<div class="choice-gate" role="status" aria-live="polite"><div class="choice-gate-message">请先在心中作答，选项将在 ${settings.choiceDelayMs} ms 后显示。</div></div>`;
     byId("front-controls").innerHTML = "";
     choiceRevealTimer = window.setTimeout(() => showChoiceOptions(false), settings.choiceDelayMs);
@@ -169,7 +220,9 @@ function renderChoice(): void {
   const html = options
     .map((option, index) => {
       const selectedClass = state.selectedMap[option.key] ? " selected-option" : "";
-      return `<button class="option-card${selectedClass}" type="button" data-option-key="${option.key}"><span class="option-index">${String.fromCharCode(65 + index)}</span><span class="option-label">${normalizeMathHtml(option.label)}</span></button>`;
+      const shortcut = SHORTCUTS.front.choiceOptions[index] || "";
+      const kbdAttrs = shortcut ? ` data-kbd="${shortcut.toUpperCase()}" aria-keyshortcuts="${shortcut}"` : "";
+      return `<button class="option-card${selectedClass}" type="button" data-option-key="${option.key}"${kbdAttrs}><span class="option-index">${String.fromCharCode(65 + index)}</span><span class="option-label">${normalizeMathHtml(option.label)}</span></button>`;
     })
     .join("");
   byId("front-interaction").innerHTML = `<div class="option-list">${html}</div>`;
@@ -206,8 +259,8 @@ function bindFillInputs(): void {
 }
 
 function renderFillControls(): void {
-  byId("front-interaction").innerHTML = '<div class="info-card">填写答案后，可点击检查或直接翻到背面。</div>';
-  byId("front-controls").innerHTML = '<button class="ghost-button" type="button" id="fill-submit">检查填写</button><button class="ghost-button" type="button" id="fill-clear">清空输入</button>';
+  byId("front-interaction").innerHTML = `<div class="info-card"><span class="desktop-only-hint">按 <kbd class="inline-kbd">${SHORTCUTS.front.fillFocus.toUpperCase()}</kbd> 聚焦输入框、<kbd class="inline-kbd">Esc</kbd> 退出；</span>填写答案后，可点击检查或直接翻到背面。</div>`;
+  byId("front-controls").innerHTML = `<button class="ghost-button" type="button" id="fill-submit" data-kbd="${SHORTCUTS.front.fillSubmit.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.fillSubmit}">检查填写</button><button class="ghost-button" type="button" id="fill-clear" data-kbd="${SHORTCUTS.front.fillClear.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.fillClear}">清空输入</button>`;
   byId<HTMLElement>("fill-submit").onclick = () => {
     persistFillDraft();
     if (settings.autoFlip) {
@@ -287,7 +340,7 @@ function renderOcclusion(): void {
     })
     .join("");
   byId("front-interaction").innerHTML = `<div class="occlusion-shell"><div class="occlusion-canvas">${occlusionImage}${maskHtml}</div></div>`;
-  byId("front-controls").innerHTML = '<button class="ghost-button" type="button" id="mask-next">显示下一个挖空</button><button class="ghost-button" type="button" id="mask-toggle">切换全部遮挡</button>';
+  byId("front-controls").innerHTML = `<button class="ghost-button" type="button" id="mask-next" data-kbd="${SHORTCUTS.front.maskNext.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.maskNext}">显示下一个挖空</button><button class="ghost-button" type="button" id="mask-toggle" data-kbd="${SHORTCUTS.front.maskToggle.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.maskToggle}">切换全部遮挡</button>`;
   bindOcclusionButtons(masks);
 }
 
@@ -415,11 +468,21 @@ function bindSettings(): void {
     trigger.focus();
   };
   trigger.onclick = () => {
+    closeShortcutHelpModal();
     modal.className = "modal";
     modal.setAttribute("aria-hidden", "false");
     trigger.setAttribute("aria-expanded", "true");
     closeButton.focus();
   };
+  const shortcutsTrigger = document.getElementById("shortcuts-trigger");
+  if (shortcutsTrigger) {
+    shortcutsTrigger.onclick = () => {
+      if (!modal.classList.contains("hidden")) {
+        closeSettings();
+      }
+      toggleShortcutHelpModal("front");
+    };
+  }
   closeButton.onclick = closeSettings;
   modal.onclick = (event) => {
     if (event.target === modal) {
@@ -462,21 +525,176 @@ function bindSettings(): void {
   bindSelectSetting("setting-theme", "theme");
 }
 
-function bindSpaceFlip(): void {
-  document.addEventListener("keydown", (event) => {
-    const target = event.target as HTMLElement | null;
-    const tagName = target?.tagName.toLowerCase() || "";
-    const ignoresSpace = tagName === "input"
-      || tagName === "textarea"
-      || tagName === "select"
-      || tagName === "button"
-      || Boolean(target?.isContentEditable)
-      || !byId("settings-modal").classList.contains("hidden");
-    if (ignoresSpace || event.key !== " ") {
+function toggleConfidence(next: ConfidenceLevel): void {
+  if (umbilical.role === "salience") {
+    return;
+  }
+  if (state.confidence === next) {
+    state.confidence = "";
+    clearSessionState(STORAGE_KEYS.confidencePrefix, stateKey);
+  } else {
+    state.confidence = next;
+    saveSessionState(STORAGE_KEYS.confidencePrefix, stateKey, next);
+  }
+  renderConfidenceBar();
+}
+
+function focusFirstEmptyFillInput(): boolean {
+  const inputs = Array.from(document.querySelectorAll<HTMLInputElement>(".fill-input"));
+  if (!inputs.length) {
+    return false;
+  }
+  const target = inputs.find((input) => !trim(input.value)) || inputs[0];
+  target.focus();
+  return true;
+}
+
+function bindKeyboardShortcuts(): void {
+  registerKeydownHandler((event) => {
+    if (isEditableTarget(event.target)) {
+      if (event.key === "Escape") {
+        (event.target as HTMLElement).blur();
+        event.preventDefault();
+      }
       return;
     }
-    event.preventDefault();
-    revealAnswer();
+
+    const key = normalizeShortcutKey(event);
+    if (!key) {
+      return;
+    }
+
+    if (isShortcutHelpOpen()) {
+      if (key === "Escape" || key === SHORTCUTS.common.help) {
+        event.preventDefault();
+        closeShortcutHelpModal();
+      }
+      return;
+    }
+
+    const modalOpen = !byId("settings-modal").classList.contains("hidden");
+    if (modalOpen) {
+      if (key === "Escape" || key === SHORTCUTS.front.settings) {
+        event.preventDefault();
+        byId<HTMLButtonElement>("settings-close").click();
+      }
+      return;
+    }
+
+    if (key === SHORTCUTS.common.help) {
+      event.preventDefault();
+      toggleShortcutHelpModal("front");
+      return;
+    }
+
+    if (key === SHORTCUTS.front.settings) {
+      event.preventDefault();
+      byId<HTMLButtonElement>("settings-trigger").click();
+      return;
+    }
+
+    const target = event.target as HTMLElement | null;
+    const isButton = (target?.tagName || "").toLowerCase() === "button";
+    if (key === " ") {
+      if (!isButton) {
+        event.preventDefault();
+        revealAnswer();
+      }
+      return;
+    }
+
+    if (key === SHORTCUTS.front.confidenceHigh) {
+      event.preventDefault();
+      toggleConfidence("high");
+      return;
+    }
+    if (key === SHORTCUTS.front.confidenceMedium) {
+      event.preventDefault();
+      toggleConfidence("medium");
+      return;
+    }
+    if (key === SHORTCUTS.front.confidenceLow) {
+      event.preventDefault();
+      toggleConfidence("low");
+      return;
+    }
+
+    if (card.kind === "choice") {
+      if (!choiceOptionsVisible) {
+        if (key === SHORTCUTS.front.choiceReveal && effectiveChoiceDisplay() === "manual") {
+          event.preventDefault();
+          showChoiceOptions(false);
+        }
+        return;
+      }
+      const optionIndex = (SHORTCUTS.front.choiceOptions as readonly string[]).indexOf(key);
+      if (optionIndex >= 0) {
+        const optionButtons = document.querySelectorAll<HTMLButtonElement>("[data-option-key]");
+        const optionButton = optionButtons[optionIndex];
+        if (optionButton) {
+          event.preventDefault();
+          optionButton.click();
+        }
+      }
+      return;
+    }
+
+    if (card.kind === "fill") {
+      if (key === SHORTCUTS.front.fillFocus) {
+        if (focusFirstEmptyFillInput()) {
+          event.preventDefault();
+        }
+      } else if (key === SHORTCUTS.front.fillSubmit) {
+        event.preventDefault();
+        document.getElementById("fill-submit")?.click();
+      } else if (key === SHORTCUTS.front.fillClear) {
+        event.preventDefault();
+        document.getElementById("fill-clear")?.click();
+      }
+      return;
+    }
+
+    if (card.kind === "occlusion") {
+      if (key === SHORTCUTS.front.maskNext) {
+        event.preventDefault();
+        document.getElementById("mask-next")?.click();
+      } else if (key === SHORTCUTS.front.maskToggle) {
+        event.preventDefault();
+        document.getElementById("mask-toggle")?.click();
+      }
+    }
+  });
+}
+
+function renderConfidenceBar(): void {
+  const bar = document.getElementById("confidence-bar");
+  if (!bar) {
+    return;
+  }
+  if (umbilical.role === "salience") {
+    bar.className = "confidence-bar hidden";
+    bar.innerHTML = "";
+    return;
+  }
+  const choices: Array<{ level: ConfidenceLevel; label: string; key: string }> = [
+    { level: "high", label: "稳", key: SHORTCUTS.front.confidenceHigh },
+    { level: "medium", label: "糊", key: SHORTCUTS.front.confidenceMedium },
+    { level: "low", label: "蒙", key: SHORTCUTS.front.confidenceLow },
+  ];
+  bar.className = "confidence-bar";
+  bar.innerHTML = `<span class="confidence-label">把握度</span>${choices
+    .map((item) => {
+      const active = state.confidence === item.level ? " is-active" : "";
+      return `<button class="confidence-chip${active}" type="button" data-confidence="${item.level}" data-kbd="${item.key.toUpperCase()}" aria-keyshortcuts="${item.key}" aria-pressed="${String(state.confidence === item.level)}">${item.label}</button>`;
+    })
+    .join("")}`;
+  bar.querySelectorAll<HTMLButtonElement>("[data-confidence]").forEach((button) => {
+    button.onclick = () => {
+      const next = button.getAttribute("data-confidence") as ConfidenceLevel | null;
+      if (next) {
+        toggleConfidence(next);
+      }
+    };
   });
 }
 
@@ -497,6 +715,11 @@ function renderInteraction(): void {
     renderMindmap();
     return;
   }
+  if (umbilical.role === "salience") {
+    byId("front-interaction").innerHTML = '<div class="info-card salience-card">启明反思卡 · 想 10 秒结合最近实践，无对错压力，翻面看锚点。</div>';
+    byId("front-controls").innerHTML = "";
+    return;
+  }
   byId("front-interaction").innerHTML = '<div class="info-card">按空格或显示答案翻到背面。</div>';
   byId("front-controls").innerHTML = "";
 }
@@ -506,14 +729,16 @@ function renderAll(): void {
   renderHeader();
   renderPrompt();
   renderInteraction();
+  renderConfidenceBar();
   renderNotes();
   mountAudio(byId("audio-panel"), card.audio);
   queueMathTypeset(["prompt", "front-interaction", "front-notes"]);
 }
 
 function main(): void {
+  closeShortcutHelpModal();
   bindSettings();
-  bindSpaceFlip();
+  bindKeyboardShortcuts();
   renderAll();
 }
 

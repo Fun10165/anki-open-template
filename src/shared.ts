@@ -60,10 +60,78 @@ export interface MindmapNode {
   children?: MindmapNode[];
 }
 
+export interface PortalCardState {
+  stability?: number;
+  lapses?: number;
+  reps?: number;
+  cardId?: number;
+  noteId?: number;
+}
+
+export interface CardUmbilical {
+  topicRepo: string;
+  commit: string;
+  subskill: string;
+  mnLink: string;
+  role: "salience" | "pain_point" | "";
+  variants: string[];
+  disableScaffold: boolean;
+}
+
+export interface ResolvedQuestion {
+  question: string;
+  variantIndex: number;
+  variantTotal: number;
+}
+
+export type ConfidenceLevel = "high" | "medium" | "low";
+
+interface PortalWindow extends Window {
+  pycmd?: (message: string) => void;
+  __ankiPortalEnabled?: boolean;
+  __ankiPortalState?: PortalCardState;
+  __ankiPortalShowCheatsheet?: (text: string) => void;
+  __ankiOpenTemplateKeydown?: (event: KeyboardEvent) => void;
+}
+
+export const ANKI_RESERVED_KEYS = new Set([
+  "1", "2", "3", "4", "5", "6", "7",
+  "a", "b", "d", "e", "i", "m", "o", "r", "s", "t", "u", "v", "y",
+  " ", "enter", "return", "f5", "*", "=", "-", "!", "@",
+]);
+
+export const SHORTCUTS = {
+  common: {
+    help: "?",
+  },
+  front: {
+    confidenceHigh: "z",
+    confidenceMedium: "x",
+    confidenceLow: "c",
+    choiceReveal: "q",
+    choiceOptions: ["f", "g", "h", "j", "k", "l"] as const,
+    fillFocus: "f",
+    fillSubmit: "q",
+    fillClear: "w",
+    maskNext: "n",
+    maskToggle: "w",
+    settings: ",",
+  },
+  back: {
+    confidenceMiss: "x",
+    portalCheatsheet: "g",
+    portalTask: "p",
+    portalUnderstand: "w",
+    portalMn: "n",
+    portalLeech: "l",
+    portalCapture: "/",
+  },
+} as const;
+
 export const DEFAULT_SETTINGS: Settings = {
   showType: true,
   showDeck: false,
-  showNotesFront: true,
+  showNotesFront: false,
   autoFlip: true,
   randomOptions: false,
   choiceStats: true,
@@ -74,12 +142,16 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "warm",
 };
 
+const SETTINGS_SCHEMA_VERSION = 2;
+
 export const STORAGE_KEYS = {
   settings: "AAS-SETTINGS",
   selectedPrefix: "AAS-SELECTED-",
   fillPrefix: "AAS-FILL-",
   occlusionPrefix: "AAS-OCCLUSION-",
   orderPrefix: "AAS-ORDER-",
+  confidencePrefix: "AAS-CONFIDENCE-",
+  variantPrefix: "AAS-VARIANT-",
 };
 
 const OPEN_BRACE = String.fromCharCode(123);
@@ -144,10 +216,15 @@ export function loadSettings(): Settings {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEYS.settings);
     const parsed = parseJSON<Record<string, unknown>>(raw || "", {});
+    const schemaVersion = typeof parsed.settingsVersion === "number" ? parsed.settingsVersion : 1;
+    // Older template versions defaulted `showNotesFront` to true, spoiling answers on the front.
+    const showNotesFront = schemaVersion >= SETTINGS_SCHEMA_VERSION && typeof parsed.showNotesFront === "boolean"
+      ? parsed.showNotesFront
+      : DEFAULT_SETTINGS.showNotesFront;
     return {
       showType: typeof parsed.showType === "boolean" ? parsed.showType : DEFAULT_SETTINGS.showType,
       showDeck: typeof parsed.showDeck === "boolean" ? parsed.showDeck : DEFAULT_SETTINGS.showDeck,
-      showNotesFront: typeof parsed.showNotesFront === "boolean" ? parsed.showNotesFront : DEFAULT_SETTINGS.showNotesFront,
+      showNotesFront,
       autoFlip: typeof parsed.autoFlip === "boolean" ? parsed.autoFlip : DEFAULT_SETTINGS.autoFlip,
       randomOptions: typeof parsed.randomOptions === "boolean" ? parsed.randomOptions : DEFAULT_SETTINGS.randomOptions,
       choiceStats: typeof parsed.choiceStats === "boolean" ? parsed.choiceStats : DEFAULT_SETTINGS.choiceStats,
@@ -174,7 +251,10 @@ export function loadSettings(): Settings {
 
 export function saveSettings(settings: Settings): void {
   try {
-    window.localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
+    window.localStorage.setItem(
+      STORAGE_KEYS.settings,
+      JSON.stringify({ ...settings, settingsVersion: SETTINGS_SCHEMA_VERSION }),
+    );
   } catch {
     // Ignore storage failures in restrictive environments.
   }
@@ -214,6 +294,8 @@ export function clearReviewState(stateKey: string): void {
   clearSessionState(STORAGE_KEYS.fillPrefix, stateKey);
   clearSessionState(STORAGE_KEYS.occlusionPrefix, stateKey);
   clearSessionState(STORAGE_KEYS.orderPrefix, stateKey);
+  clearSessionState(STORAGE_KEYS.confidencePrefix, stateKey);
+  clearSessionState(STORAGE_KEYS.variantPrefix, stateKey);
 }
 
 export function splitItems(value: string): string[] {
@@ -256,7 +338,11 @@ export function normalizeType(rawType: string, fields: TemplateFields, extra: Re
   return "qa";
 }
 
-export function typeLabel(kind: CardData["kind"], answers: string[]): string {
+export function typeLabel(
+  kind: CardData["kind"],
+  answers: string[],
+  extra?: Record<string, unknown>,
+): string {
   if (kind === "choice") {
     return answers.length > 1 ? "多选题" : "单选题";
   }
@@ -268,6 +354,9 @@ export function typeLabel(kind: CardData["kind"], answers: string[]): string {
   }
   if (kind === "mindmap") {
     return "思维导图";
+  }
+  if (extra?.role === "salience") {
+    return "启明卡";
   }
   return "问答题";
 }
@@ -288,8 +377,224 @@ export function normalizeCard(fields: TemplateFields): CardData {
     occlusionImage: fields.occlusionImage,
     tags: fields.tags ? fields.tags.split(" ").map((item) => trim(item)).filter(Boolean) : [],
     deck: fields.deck,
-    label: typeLabel(kind, answers),
+    label: typeLabel(kind, answers, extra),
   };
+}
+
+export function extractUmbilical(extra: Record<string, unknown>): CardUmbilical {
+  const rawRole = typeof extra.role === "string" ? trim(extra.role).toLowerCase() : "";
+  const role: CardUmbilical["role"] = rawRole === "salience" || rawRole === "pain_point" ? rawRole : "";
+  const variants = Array.isArray(extra.variants)
+    ? extra.variants
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => trim(item))
+      .filter(Boolean)
+    : [];
+  return {
+    topicRepo: typeof extra.topic_repo === "string" ? trim(extra.topic_repo) : "",
+    commit: typeof extra.commit === "string" ? trim(extra.commit) : "",
+    subskill: typeof extra.subskill === "string" ? trim(extra.subskill) : "",
+    mnLink: typeof extra.mn_link === "string" ? trim(extra.mn_link) : "",
+    role,
+    variants,
+    disableScaffold: extra.disable_scaffold === true,
+  };
+}
+
+export function resolveQuestionVariant(
+  card: Pick<CardData, "kind" | "question" | "extra">,
+  stateKey: string,
+  mode: "front" | "back",
+): ResolvedQuestion {
+  const umbilical = extractUmbilical(card.extra);
+  if (card.kind === "fill" || umbilical.variants.length === 0) {
+    return { question: card.question, variantIndex: 0, variantTotal: 1 };
+  }
+  const pool = [card.question, ...umbilical.variants];
+  const storedRaw = loadSessionState(STORAGE_KEYS.variantPrefix, stateKey, "");
+  const storedIndex = storedRaw ? Number.parseInt(storedRaw, 10) : Number.NaN;
+  if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < pool.length) {
+    return { question: pool[storedIndex], variantIndex: storedIndex, variantTotal: pool.length };
+  }
+  if (mode === "front") {
+    const picked = Math.floor(Math.random() * pool.length);
+    saveSessionState(STORAGE_KEYS.variantPrefix, stateKey, String(picked));
+    return { question: pool[picked], variantIndex: picked, variantTotal: pool.length };
+  }
+  return { question: pool[0], variantIndex: 0, variantTotal: pool.length };
+}
+
+export function getPortalState(): PortalCardState | null {
+  const portalWindow = window as PortalWindow;
+  const raw = portalWindow.__ankiPortalState;
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const stability = typeof raw.stability === "number" && Number.isFinite(raw.stability) ? raw.stability : undefined;
+  const lapses = typeof raw.lapses === "number" && Number.isFinite(raw.lapses) ? raw.lapses : undefined;
+  const reps = typeof raw.reps === "number" && Number.isFinite(raw.reps) ? raw.reps : undefined;
+  const cardId = typeof raw.cardId === "number" && Number.isFinite(raw.cardId) ? raw.cardId : undefined;
+  const noteId = typeof raw.noteId === "number" && Number.isFinite(raw.noteId) ? raw.noteId : undefined;
+  return { stability, lapses, reps, cardId, noteId };
+}
+
+export function hasDesktopPycmd(): boolean {
+  const portalWindow = window as PortalWindow;
+  return typeof portalWindow.pycmd === "function";
+}
+
+export function isDesktopPortalAvailable(umbilical: CardUmbilical): boolean {
+  if (!hasDesktopPycmd()) {
+    return false;
+  }
+  const portalWindow = window as PortalWindow;
+  return Boolean(portalWindow.__ankiPortalEnabled || umbilical.topicRepo || umbilical.mnLink);
+}
+
+export function sendPortalCommand(action: string, payload: Record<string, unknown>): boolean {
+  const portalWindow = window as PortalWindow;
+  if (typeof portalWindow.pycmd !== "function") {
+    return false;
+  }
+  portalWindow.pycmd(`dtp:${action}:${JSON.stringify(payload)}`);
+  return true;
+}
+
+export function isEditableTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element) {
+    return false;
+  }
+  const tagName = element.tagName ? element.tagName.toLowerCase() : "";
+  return tagName === "input" || tagName === "textarea" || tagName === "select" || Boolean(element.isContentEditable);
+}
+
+export function normalizeShortcutKey(event: KeyboardEvent): string {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.repeat) {
+    return "";
+  }
+  if (event.key === "?" || event.key === "？") {
+    return SHORTCUTS.common.help;
+  }
+  if (event.shiftKey) {
+    return "";
+  }
+  if (event.key === "，") {
+    return ",";
+  }
+  if (event.key === "、") {
+    return "/";
+  }
+  return event.key.length === 1 ? event.key.toLowerCase() : event.key;
+}
+
+export function registerKeydownHandler(handler: (event: KeyboardEvent) => void): void {
+  const portalWindow = window as PortalWindow;
+  if (portalWindow.__ankiOpenTemplateKeydown) {
+    document.removeEventListener("keydown", portalWindow.__ankiOpenTemplateKeydown);
+  }
+  portalWindow.__ankiOpenTemplateKeydown = handler;
+  document.addEventListener("keydown", handler);
+}
+
+const SHORTCUT_HELP_MODAL_ID = "shortcut-help-modal";
+
+interface ShortcutHelpRow {
+  keys: string[];
+  label: string;
+}
+
+function renderShortcutHelpSection(title: string, rows: ShortcutHelpRow[], active: boolean): string {
+  const items = rows
+    .map((row) => {
+      const keysHtml = row.keys.map((key) => `<kbd class="inline-kbd">${escapeHtml(key)}</kbd>`).join('<span class="shortcut-sep">/</span>');
+      return `<div class="shortcut-row"><span class="shortcut-keys">${keysHtml}</span><span class="shortcut-desc">${escapeHtml(row.label)}</span></div>`;
+    })
+    .join("");
+  return `<section class="shortcut-group${active ? " is-current" : ""}"><div class="shortcut-group-title">${escapeHtml(title)}${active ? '<span class="shortcut-current-tag">当前</span>' : ""}</div><div class="shortcut-list">${items}</div></section>`;
+}
+
+export function isShortcutHelpOpen(): boolean {
+  const modal = document.getElementById(SHORTCUT_HELP_MODAL_ID);
+  return Boolean(modal && !modal.classList.contains("hidden"));
+}
+
+export function closeShortcutHelpModal(): void {
+  const modal = document.getElementById(SHORTCUT_HELP_MODAL_ID);
+  if (modal) {
+    modal.className = "modal hidden";
+    modal.setAttribute("aria-hidden", "true");
+  }
+  const trigger = document.getElementById("shortcuts-trigger");
+  if (trigger) {
+    trigger.setAttribute("aria-expanded", "false");
+  }
+}
+
+export function toggleShortcutHelpModal(side: "front" | "back"): void {
+  if (isShortcutHelpOpen()) {
+    closeShortcutHelpModal();
+    return;
+  }
+  let modal = document.getElementById(SHORTCUT_HELP_MODAL_ID);
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = SHORTCUT_HELP_MODAL_ID;
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-labelledby", "shortcut-help-title");
+    document.body.appendChild(modal);
+  }
+
+  const frontRows: ShortcutHelpRow[] = [
+    { keys: [SHORTCUTS.front.confidenceHigh.toUpperCase(), SHORTCUTS.front.confidenceMedium.toUpperCase(), SHORTCUTS.front.confidenceLow.toUpperCase()], label: "把握度自评：稳 / 糊 / 蒙（再按取消）" },
+    { keys: [SHORTCUTS.front.choiceReveal.toUpperCase()], label: "选择题手动模式下显示选项" },
+    { keys: SHORTCUTS.front.choiceOptions.map((k) => k.toUpperCase()), label: "按屏幕顺序选第 1–6 个选项" },
+    { keys: [SHORTCUTS.front.fillFocus.toUpperCase(), SHORTCUTS.front.fillSubmit.toUpperCase(), SHORTCUTS.front.fillClear.toUpperCase()], label: "填空题：聚焦输入框 / 检查填写 / 清空输入" },
+    { keys: [SHORTCUTS.front.maskNext.toUpperCase(), SHORTCUTS.front.maskToggle.toUpperCase()], label: "图片遮挡：显示下一个 / 切换全部" },
+    { keys: [SHORTCUTS.front.settings, "Esc"], label: "开关设置弹窗 / 退出输入框焦点" },
+    { keys: ["Space"], label: "翻到背面（Anki 默认）" },
+  ];
+  const backRows: ShortcutHelpRow[] = [
+    { keys: [SHORTCUTS.back.confidenceMiss.toUpperCase()], label: "高置信度打脸：记入盲区日志" },
+    { keys: [SHORTCUTS.back.portalCheatsheet.toUpperCase()], label: "看20行骨架" },
+    { keys: [SHORTCUTS.back.portalTask.toUpperCase()], label: "实操 / 深挖" },
+    { keys: [SHORTCUTS.back.portalUnderstand.toUpperCase()], label: "无压重讲" },
+    { keys: [SHORTCUTS.back.portalMn.toUpperCase()], label: "回 MarginNote 书页" },
+    { keys: [SHORTCUTS.back.portalLeech.toUpperCase()], label: "水蛭急救" },
+    { keys: [SHORTCUTS.back.portalCapture, "Esc"], label: "聚焦入池输入框 / 退出焦点" },
+  ];
+
+  modal.className = "modal";
+  modal.setAttribute("aria-hidden", "false");
+  modal.innerHTML = `
+    <div class="modal-card shortcut-modal-card">
+      <div class="modal-head">
+        <div id="shortcut-help-title">键盘快捷键（桌面端）</div>
+        <button id="shortcut-help-close" class="ghost-button" type="button" data-kbd="Esc">关闭</button>
+      </div>
+      <div class="shortcut-help-note">全部避开 Anki 内置热键（1–7、a/b/d/e/i/m/o/r/s/t/u/v/y）；在输入框打字或按 Cmd/Ctrl/Alt 时不触发。按 <kbd class="inline-kbd">?</kbd> 或 <kbd class="inline-kbd">Esc</kbd> 关闭。</div>
+      <div class="shortcut-groups">
+        ${renderShortcutHelpSection("正面", frontRows, side === "front")}
+        ${renderShortcutHelpSection("背面（桌面扩展）", backRows, side === "back")}
+      </div>
+    </div>
+  `;
+
+  const trigger = document.getElementById("shortcuts-trigger");
+  if (trigger) {
+    trigger.setAttribute("aria-expanded", "true");
+  }
+  modal.onclick = (event) => {
+    if (event.target === modal) {
+      closeShortcutHelpModal();
+    }
+  };
+  const closeBtn = document.getElementById("shortcut-help-close") as HTMLButtonElement | null;
+  if (closeBtn) {
+    closeBtn.onclick = closeShortcutHelpModal;
+    closeBtn.focus();
+  }
 }
 
 export function setTheme(theme: Settings["theme"]): void {
@@ -480,6 +785,25 @@ export function convertMathDelimiters(text: string): string {
       continue;
     }
     if (current === "$" && !inBlock) {
+      if (!inInline) {
+        // Only open inline math if there is a matching unescaped closing `$` ahead
+        let hasClosing = false;
+        for (let look = index + 1; look < text.length; look += 1) {
+          if (text.charAt(look) === "\\") {
+            look += 1;
+            continue;
+          }
+          if (text.charAt(look) === "$" && text.charAt(look + 1) !== "$") {
+            hasClosing = true;
+            break;
+          }
+        }
+        if (!hasClosing) {
+          result += current;
+          index += 1;
+          continue;
+        }
+      }
       result += inInline ? "\\)" : "\\(";
       inInline = !inInline;
       index += 1;
@@ -489,6 +813,41 @@ export function convertMathDelimiters(text: string): string {
     index += 1;
   }
   return result;
+}
+
+function renderInlineMarkdownSegment(text: string): string {
+  // Process code spans first so `$` and `*` inside backticks stay completely literal.
+  const codePattern = /`([^`\n]+)`/g;
+  let result = "";
+  let lastIndex = 0;
+  let match = codePattern.exec(text);
+  while (match !== null) {
+    result += renderInlineFormattingAndMath(text.slice(lastIndex, match.index));
+    result += `<code class="inline-code">${escapeHtml(match[1])}</code>`;
+    lastIndex = match.index + match[0].length;
+    match = codePattern.exec(text);
+  }
+  result += renderInlineFormattingAndMath(text.slice(lastIndex));
+  return result;
+}
+
+function renderInlineFormattingAndMath(text: string): string {
+  const mathNormalized = convertMathDelimiters(text);
+  let escaped = escapeHtml(mathNormalized);
+  // Bold: **text** (non-greedy, single line)
+  escaped = escaped.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+  // Knowledge durability tier badges
+  escaped = escaped
+    .replace(/\[必然约束\]/g, '<span class="tier-badge tier-forced">必然约束</span>')
+    .replace(/\[维度取舍(?:[：:][^\]\n]+)?\]/g, (full) => {
+      const inner = full.slice(1, -1);
+      return `<span class="tier-badge tier-tradeoff">${inner}</span>`;
+    })
+    .replace(/\[具体实现(?:\/特定语境)?\]/g, (full) => {
+      const inner = full.slice(1, -1);
+      return `<span class="tier-badge tier-impl">${inner}</span>`;
+    });
+  return escaped;
 }
 
 function normalizeMathInSafeHtml(html: string): string {
@@ -503,7 +862,14 @@ function normalizeMathInSafeHtml(html: string): string {
     while (child) {
       const next = child.nextSibling;
       if (child.nodeType === Node.TEXT_NODE) {
-        child.nodeValue = convertMathDelimiters(child.nodeValue || "");
+        const raw = child.nodeValue || "";
+        const rendered = renderInlineMarkdownSegment(raw);
+        if (rendered !== escapeHtml(raw)) {
+          const span = document.createElement("span");
+          span.innerHTML = rendered;
+          const nodes = Array.from(span.childNodes);
+          (child as ChildNode).replaceWith(...nodes);
+        }
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const element = child as Element;
         if (!skippedTags[element.tagName] && !element.classList.contains("MathJax") && !element.closest("mjx-container")) {
@@ -675,7 +1041,8 @@ export function mountAudio(container: HTMLElement, audioField: string): void {
 }
 
 export function renderTags(tags: string[]): string {
-  return tags.map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("");
+  const visible = tags.filter((tag) => tag !== "dual-track" && !tag.startsWith("topic::"));
+  return visible.map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("");
 }
 
 export function normalizeMasks(value: unknown): Mask[] {

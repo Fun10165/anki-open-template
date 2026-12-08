@@ -68,23 +68,25 @@
 
 <div id="app" class="app-shell">
   <div class="card-shell">
-    <div class="card-toolbar">
-      <div id="deck-name" class="deck-name"></div>
-      <div id="answer-summary" class="answer-summary"></div>
-    </div>
-
     <div class="card-head">
       <div class="card-meta">
         <span id="card-id" class="card-id"></span>
         <span id="card-type" class="card-type"></span>
+        <span id="variant-badge" class="variant-badge hidden"></span>
+        <span id="deck-name" class="deck-name"></span>
       </div>
-      <div id="tag-bar" class="tag-bar"></div>
+      <div class="card-head-right">
+        <div id="answer-summary" class="answer-summary"></div>
+      </div>
     </div>
 
     <div id="prompt" class="prompt"></div>
     <div id="back-interaction" class="interaction-area"></div>
+    <div id="confidence-alert" class="confidence-alert hidden"></div>
     <div id="notes-panel" class="notes-panel"></div>
+    <div id="portal-panel" class="portal-panel hidden"></div>
     <div id="audio-panel" class="audio-panel"></div>
+    <div id="tag-bar" class="tag-bar tag-bar-footer"></div>
   </div>
 </div>
 
@@ -94,10 +96,37 @@
   "use strict";
 (() => {
   // src/shared.ts
+  var SHORTCUTS = {
+    common: {
+      help: "?"
+    },
+    front: {
+      confidenceHigh: "z",
+      confidenceMedium: "x",
+      confidenceLow: "c",
+      choiceReveal: "q",
+      choiceOptions: ["f", "g", "h", "j", "k", "l"],
+      fillFocus: "f",
+      fillSubmit: "q",
+      fillClear: "w",
+      maskNext: "n",
+      maskToggle: "w",
+      settings: ","
+    },
+    back: {
+      confidenceMiss: "x",
+      portalCheatsheet: "g",
+      portalTask: "p",
+      portalUnderstand: "w",
+      portalMn: "n",
+      portalLeech: "l",
+      portalCapture: "/"
+    }
+  };
   var DEFAULT_SETTINGS = {
     showType: true,
     showDeck: false,
-    showNotesFront: true,
+    showNotesFront: false,
     autoFlip: true,
     randomOptions: false,
     choiceStats: true,
@@ -107,12 +136,15 @@
     occlusionOrder: "tb-lr",
     theme: "warm"
   };
+  var SETTINGS_SCHEMA_VERSION = 2;
   var STORAGE_KEYS = {
     settings: "AAS-SETTINGS",
     selectedPrefix: "AAS-SELECTED-",
     fillPrefix: "AAS-FILL-",
     occlusionPrefix: "AAS-OCCLUSION-",
-    orderPrefix: "AAS-ORDER-"
+    orderPrefix: "AAS-ORDER-",
+    confidencePrefix: "AAS-CONFIDENCE-",
+    variantPrefix: "AAS-VARIANT-"
   };
   var OPEN_BRACE = String.fromCharCode(123);
   var CLOSE_BRACE = String.fromCharCode(125);
@@ -169,10 +201,12 @@
     try {
       const raw = window.localStorage.getItem(STORAGE_KEYS.settings);
       const parsed = parseJSON(raw || "", {});
+      const schemaVersion = typeof parsed.settingsVersion === "number" ? parsed.settingsVersion : 1;
+      const showNotesFront = schemaVersion >= SETTINGS_SCHEMA_VERSION && typeof parsed.showNotesFront === "boolean" ? parsed.showNotesFront : DEFAULT_SETTINGS.showNotesFront;
       return {
         showType: typeof parsed.showType === "boolean" ? parsed.showType : DEFAULT_SETTINGS.showType,
         showDeck: typeof parsed.showDeck === "boolean" ? parsed.showDeck : DEFAULT_SETTINGS.showDeck,
-        showNotesFront: typeof parsed.showNotesFront === "boolean" ? parsed.showNotesFront : DEFAULT_SETTINGS.showNotesFront,
+        showNotesFront,
         autoFlip: typeof parsed.autoFlip === "boolean" ? parsed.autoFlip : DEFAULT_SETTINGS.autoFlip,
         randomOptions: typeof parsed.randomOptions === "boolean" ? parsed.randomOptions : DEFAULT_SETTINGS.randomOptions,
         choiceStats: typeof parsed.choiceStats === "boolean" ? parsed.choiceStats : DEFAULT_SETTINGS.choiceStats,
@@ -197,6 +231,12 @@
       return fallback;
     }
   }
+  function saveSessionState(prefix, stateKey2, value) {
+    try {
+      window.sessionStorage.setItem(prefix + stateKey2, value);
+    } catch (e) {
+    }
+  }
   function clearSessionState(prefix, stateKey2) {
     try {
       window.sessionStorage.removeItem(prefix + stateKey2);
@@ -208,6 +248,8 @@
     clearSessionState(STORAGE_KEYS.fillPrefix, stateKey2);
     clearSessionState(STORAGE_KEYS.occlusionPrefix, stateKey2);
     clearSessionState(STORAGE_KEYS.orderPrefix, stateKey2);
+    clearSessionState(STORAGE_KEYS.confidencePrefix, stateKey2);
+    clearSessionState(STORAGE_KEYS.variantPrefix, stateKey2);
   }
   function splitItems(value) {
     const normalized = trim(value);
@@ -247,7 +289,7 @@
     }
     return "qa";
   }
-  function typeLabel(kind, answers) {
+  function typeLabel(kind, answers, extra) {
     if (kind === "choice") {
       return answers.length > 1 ? "多选题" : "单选题";
     }
@@ -259,6 +301,9 @@
     }
     if (kind === "mindmap") {
       return "思维导图";
+    }
+    if ((extra == null ? void 0 : extra.role) === "salience") {
+      return "启明卡";
     }
     return "问答题";
   }
@@ -278,8 +323,191 @@
       occlusionImage: fields.occlusionImage,
       tags: fields.tags ? fields.tags.split(" ").map((item) => trim(item)).filter(Boolean) : [],
       deck: fields.deck,
-      label: typeLabel(kind, answers)
+      label: typeLabel(kind, answers, extra)
     };
+  }
+  function extractUmbilical(extra) {
+    const rawRole = typeof extra.role === "string" ? trim(extra.role).toLowerCase() : "";
+    const role = rawRole === "salience" || rawRole === "pain_point" ? rawRole : "";
+    const variants = Array.isArray(extra.variants) ? extra.variants.filter((item) => typeof item === "string").map((item) => trim(item)).filter(Boolean) : [];
+    return {
+      topicRepo: typeof extra.topic_repo === "string" ? trim(extra.topic_repo) : "",
+      commit: typeof extra.commit === "string" ? trim(extra.commit) : "",
+      subskill: typeof extra.subskill === "string" ? trim(extra.subskill) : "",
+      mnLink: typeof extra.mn_link === "string" ? trim(extra.mn_link) : "",
+      role,
+      variants,
+      disableScaffold: extra.disable_scaffold === true
+    };
+  }
+  function resolveQuestionVariant(card2, stateKey2, mode) {
+    const umbilical2 = extractUmbilical(card2.extra);
+    if (card2.kind === "fill" || umbilical2.variants.length === 0) {
+      return { question: card2.question, variantIndex: 0, variantTotal: 1 };
+    }
+    const pool = [card2.question, ...umbilical2.variants];
+    const storedRaw = loadSessionState(STORAGE_KEYS.variantPrefix, stateKey2, "");
+    const storedIndex = storedRaw ? Number.parseInt(storedRaw, 10) : Number.NaN;
+    if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < pool.length) {
+      return { question: pool[storedIndex], variantIndex: storedIndex, variantTotal: pool.length };
+    }
+    if (mode === "front") {
+      const picked = Math.floor(Math.random() * pool.length);
+      saveSessionState(STORAGE_KEYS.variantPrefix, stateKey2, String(picked));
+      return { question: pool[picked], variantIndex: picked, variantTotal: pool.length };
+    }
+    return { question: pool[0], variantIndex: 0, variantTotal: pool.length };
+  }
+  function getPortalState() {
+    const portalWindow = window;
+    const raw = portalWindow.__ankiPortalState;
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    const stability = typeof raw.stability === "number" && Number.isFinite(raw.stability) ? raw.stability : void 0;
+    const lapses = typeof raw.lapses === "number" && Number.isFinite(raw.lapses) ? raw.lapses : void 0;
+    const reps = typeof raw.reps === "number" && Number.isFinite(raw.reps) ? raw.reps : void 0;
+    const cardId = typeof raw.cardId === "number" && Number.isFinite(raw.cardId) ? raw.cardId : void 0;
+    const noteId = typeof raw.noteId === "number" && Number.isFinite(raw.noteId) ? raw.noteId : void 0;
+    return { stability, lapses, reps, cardId, noteId };
+  }
+  function hasDesktopPycmd() {
+    const portalWindow = window;
+    return typeof portalWindow.pycmd === "function";
+  }
+  function isDesktopPortalAvailable(umbilical2) {
+    if (!hasDesktopPycmd()) {
+      return false;
+    }
+    const portalWindow = window;
+    return Boolean(portalWindow.__ankiPortalEnabled || umbilical2.topicRepo || umbilical2.mnLink);
+  }
+  function sendPortalCommand(action, payload) {
+    const portalWindow = window;
+    if (typeof portalWindow.pycmd !== "function") {
+      return false;
+    }
+    portalWindow.pycmd(`dtp:${action}:${JSON.stringify(payload)}`);
+    return true;
+  }
+  function isEditableTarget(target) {
+    const element = target;
+    if (!element) {
+      return false;
+    }
+    const tagName = element.tagName ? element.tagName.toLowerCase() : "";
+    return tagName === "input" || tagName === "textarea" || tagName === "select" || Boolean(element.isContentEditable);
+  }
+  function normalizeShortcutKey(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.repeat) {
+      return "";
+    }
+    if (event.key === "?" || event.key === "？") {
+      return SHORTCUTS.common.help;
+    }
+    if (event.shiftKey) {
+      return "";
+    }
+    if (event.key === "，") {
+      return ",";
+    }
+    if (event.key === "、") {
+      return "/";
+    }
+    return event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  }
+  function registerKeydownHandler(handler) {
+    const portalWindow = window;
+    if (portalWindow.__ankiOpenTemplateKeydown) {
+      document.removeEventListener("keydown", portalWindow.__ankiOpenTemplateKeydown);
+    }
+    portalWindow.__ankiOpenTemplateKeydown = handler;
+    document.addEventListener("keydown", handler);
+  }
+  var SHORTCUT_HELP_MODAL_ID = "shortcut-help-modal";
+  function renderShortcutHelpSection(title, rows, active) {
+    const items = rows.map((row) => {
+      const keysHtml = row.keys.map((key) => `<kbd class="inline-kbd">${escapeHtml(key)}</kbd>`).join('<span class="shortcut-sep">/</span>');
+      return `<div class="shortcut-row"><span class="shortcut-keys">${keysHtml}</span><span class="shortcut-desc">${escapeHtml(row.label)}</span></div>`;
+    }).join("");
+    return `<section class="shortcut-group${active ? " is-current" : ""}"><div class="shortcut-group-title">${escapeHtml(title)}${active ? '<span class="shortcut-current-tag">当前</span>' : ""}</div><div class="shortcut-list">${items}</div></section>`;
+  }
+  function isShortcutHelpOpen() {
+    const modal = document.getElementById(SHORTCUT_HELP_MODAL_ID);
+    return Boolean(modal && !modal.classList.contains("hidden"));
+  }
+  function closeShortcutHelpModal() {
+    const modal = document.getElementById(SHORTCUT_HELP_MODAL_ID);
+    if (modal) {
+      modal.className = "modal hidden";
+      modal.setAttribute("aria-hidden", "true");
+    }
+    const trigger = document.getElementById("shortcuts-trigger");
+    if (trigger) {
+      trigger.setAttribute("aria-expanded", "false");
+    }
+  }
+  function toggleShortcutHelpModal(side) {
+    if (isShortcutHelpOpen()) {
+      closeShortcutHelpModal();
+      return;
+    }
+    let modal = document.getElementById(SHORTCUT_HELP_MODAL_ID);
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = SHORTCUT_HELP_MODAL_ID;
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("aria-labelledby", "shortcut-help-title");
+      document.body.appendChild(modal);
+    }
+    const frontRows = [
+      { keys: [SHORTCUTS.front.confidenceHigh.toUpperCase(), SHORTCUTS.front.confidenceMedium.toUpperCase(), SHORTCUTS.front.confidenceLow.toUpperCase()], label: "把握度自评：稳 / 糊 / 蒙（再按取消）" },
+      { keys: [SHORTCUTS.front.choiceReveal.toUpperCase()], label: "选择题手动模式下显示选项" },
+      { keys: SHORTCUTS.front.choiceOptions.map((k) => k.toUpperCase()), label: "按屏幕顺序选第 1–6 个选项" },
+      { keys: [SHORTCUTS.front.fillFocus.toUpperCase(), SHORTCUTS.front.fillSubmit.toUpperCase(), SHORTCUTS.front.fillClear.toUpperCase()], label: "填空题：聚焦输入框 / 检查填写 / 清空输入" },
+      { keys: [SHORTCUTS.front.maskNext.toUpperCase(), SHORTCUTS.front.maskToggle.toUpperCase()], label: "图片遮挡：显示下一个 / 切换全部" },
+      { keys: [SHORTCUTS.front.settings, "Esc"], label: "开关设置弹窗 / 退出输入框焦点" },
+      { keys: ["Space"], label: "翻到背面（Anki 默认）" }
+    ];
+    const backRows = [
+      { keys: [SHORTCUTS.back.confidenceMiss.toUpperCase()], label: "高置信度打脸：记入盲区日志" },
+      { keys: [SHORTCUTS.back.portalCheatsheet.toUpperCase()], label: "看20行骨架" },
+      { keys: [SHORTCUTS.back.portalTask.toUpperCase()], label: "实操 / 深挖" },
+      { keys: [SHORTCUTS.back.portalUnderstand.toUpperCase()], label: "无压重讲" },
+      { keys: [SHORTCUTS.back.portalMn.toUpperCase()], label: "回 MarginNote 书页" },
+      { keys: [SHORTCUTS.back.portalLeech.toUpperCase()], label: "水蛭急救" },
+      { keys: [SHORTCUTS.back.portalCapture, "Esc"], label: "聚焦入池输入框 / 退出焦点" }
+    ];
+    modal.className = "modal";
+    modal.setAttribute("aria-hidden", "false");
+    modal.innerHTML = `
+    <div class="modal-card shortcut-modal-card">
+      <div class="modal-head">
+        <div id="shortcut-help-title">键盘快捷键（桌面端）</div>
+        <button id="shortcut-help-close" class="ghost-button" type="button" data-kbd="Esc">关闭</button>
+      </div>
+      <div class="shortcut-help-note">全部避开 Anki 内置热键（1–7、a/b/d/e/i/m/o/r/s/t/u/v/y）；在输入框打字或按 Cmd/Ctrl/Alt 时不触发。按 <kbd class="inline-kbd">?</kbd> 或 <kbd class="inline-kbd">Esc</kbd> 关闭。</div>
+      <div class="shortcut-groups">
+        ${renderShortcutHelpSection("正面", frontRows, side === "front")}
+        ${renderShortcutHelpSection("背面（桌面扩展）", backRows, side === "back")}
+      </div>
+    </div>
+  `;
+    const trigger = document.getElementById("shortcuts-trigger");
+    if (trigger) {
+      trigger.setAttribute("aria-expanded", "true");
+    }
+    modal.onclick = (event) => {
+      if (event.target === modal) {
+        closeShortcutHelpModal();
+      }
+    };
+    const closeBtn = document.getElementById("shortcut-help-close");
+    if (closeBtn) {
+      closeBtn.onclick = closeShortcutHelpModal;
+      closeBtn.focus();
+    }
   }
   function setTheme(theme) {
     document.documentElement.setAttribute("data-theme", theme);
@@ -450,6 +678,24 @@
         continue;
       }
       if (current === "$" && !inBlock) {
+        if (!inInline) {
+          let hasClosing = false;
+          for (let look = index + 1; look < text.length; look += 1) {
+            if (text.charAt(look) === "\\") {
+              look += 1;
+              continue;
+            }
+            if (text.charAt(look) === "$" && text.charAt(look + 1) !== "$") {
+              hasClosing = true;
+              break;
+            }
+          }
+          if (!hasClosing) {
+            result += current;
+            index += 1;
+            continue;
+          }
+        }
         result += inInline ? "\\)" : "\\(";
         inInline = !inInline;
         index += 1;
@@ -459,6 +705,33 @@
       index += 1;
     }
     return result;
+  }
+  function renderInlineMarkdownSegment(text) {
+    const codePattern = /`([^`\n]+)`/g;
+    let result = "";
+    let lastIndex = 0;
+    let match = codePattern.exec(text);
+    while (match !== null) {
+      result += renderInlineFormattingAndMath(text.slice(lastIndex, match.index));
+      result += `<code class="inline-code">${escapeHtml(match[1])}</code>`;
+      lastIndex = match.index + match[0].length;
+      match = codePattern.exec(text);
+    }
+    result += renderInlineFormattingAndMath(text.slice(lastIndex));
+    return result;
+  }
+  function renderInlineFormattingAndMath(text) {
+    const mathNormalized = convertMathDelimiters(text);
+    let escaped = escapeHtml(mathNormalized);
+    escaped = escaped.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+    escaped = escaped.replace(/\[必然约束\]/g, '<span class="tier-badge tier-forced">必然约束</span>').replace(/\[维度取舍(?:[：:][^\]\n]+)?\]/g, (full) => {
+      const inner = full.slice(1, -1);
+      return `<span class="tier-badge tier-tradeoff">${inner}</span>`;
+    }).replace(/\[具体实现(?:\/特定语境)?\]/g, (full) => {
+      const inner = full.slice(1, -1);
+      return `<span class="tier-badge tier-impl">${inner}</span>`;
+    });
+    return escaped;
   }
   function normalizeMathInSafeHtml(html) {
     if (!trim(html)) {
@@ -472,7 +745,14 @@
       while (child) {
         const next = child.nextSibling;
         if (child.nodeType === Node.TEXT_NODE) {
-          child.nodeValue = convertMathDelimiters(child.nodeValue || "");
+          const raw = child.nodeValue || "";
+          const rendered = renderInlineMarkdownSegment(raw);
+          if (rendered !== escapeHtml(raw)) {
+            const span = document.createElement("span");
+            span.innerHTML = rendered;
+            const nodes = Array.from(span.childNodes);
+            child.replaceWith(...nodes);
+          }
         } else if (child.nodeType === Node.ELEMENT_NODE) {
           const element = child;
           if (!skippedTags[element.tagName] && !element.classList.contains("MathJax") && !element.closest("mjx-container")) {
@@ -594,7 +874,8 @@
     container.innerHTML = `<div class="audio-player audio-player-native"><div class="audio-native-label">音频</div><div class="audio-native-body">${audioField}</div></div>`;
   }
   function renderTags(tags) {
-    return tags.map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("");
+    const visible = tags.filter((tag) => tag !== "dual-track" && !tag.startsWith("topic::"));
+    return visible.map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("");
   }
   function normalizeMasks(value) {
     if (!Array.isArray(value)) {
@@ -644,10 +925,16 @@
   var card = normalizeCard(readFields());
   var settings = loadSettings();
   var stateKey = cardStateKey(card);
+  var umbilical = extractUmbilical(card.extra);
+  var portalState = getPortalState();
+  var resolvedQuestion = resolveQuestionVariant(card, stateKey, "back");
   var selectedList = splitItems(loadSessionState(STORAGE_KEYS.selectedPrefix, stateKey, ""));
   var fillDraft = parseDraft(loadSessionState(STORAGE_KEYS.fillPrefix, stateKey, "{}"));
   var visibleMasks = listToFlagMap(splitItems(loadSessionState(STORAGE_KEYS.occlusionPrefix, stateKey, "")));
   var optionOrder = splitItems(loadSessionState(STORAGE_KEYS.orderPrefix, stateKey, ""));
+  var savedConfidenceRaw = loadSessionState(STORAGE_KEYS.confidencePrefix, stateKey, "");
+  var savedConfidence = savedConfidenceRaw === "high" || savedConfidenceRaw === "medium" || savedConfidenceRaw === "low" ? savedConfidenceRaw : "";
+  var reviewOutcome = "self";
   function parseDraft(raw) {
     try {
       return raw ? JSON.parse(raw) : {};
@@ -658,11 +945,21 @@
   function renderHeader() {
     byId("card-id").textContent = `#${card.id}`;
     byId("card-type").textContent = settings.showType ? card.label : "";
+    const badge = document.getElementById("variant-badge");
+    if (badge) {
+      if (resolvedQuestion.variantTotal > 1) {
+        badge.textContent = `变体 ${resolvedQuestion.variantIndex + 1}/${resolvedQuestion.variantTotal}`;
+        badge.className = "variant-badge";
+      } else {
+        badge.textContent = "";
+        badge.className = "variant-badge hidden";
+      }
+    }
     byId("deck-name").textContent = settings.showDeck ? card.deck : "";
     byId("tag-bar").innerHTML = renderTags(card.tags);
   }
   function renderPrompt() {
-    byId("prompt").innerHTML = card.kind === "fill" ? renderCloze(card.question, "back") : normalizeMathHtml(card.question);
+    byId("prompt").innerHTML = card.kind === "fill" ? renderCloze(resolvedQuestion.question, "back") : normalizeMathHtml(resolvedQuestion.question);
   }
   function letters(keys) {
     return keys.map((key) => Number.parseInt(key, 10)).filter((value) => !Number.isNaN(value)).map((value) => String.fromCharCode(64 + value)).join(", ");
@@ -698,14 +995,32 @@
       return `<div class="option-card result-card${extraClass}"><span class="option-index">${String.fromCharCode(65 + index)}</span><span class="option-label">${normalizeMathHtml(option.label)}</span><span class="option-result">${status}</span></div>`;
     }).join("");
     byId("back-interaction").innerHTML = `<div class="option-list">${html}</div>`;
+    const expectedCount = card.answers.length || 1;
+    if (selectedList.length === 0) {
+      reviewOutcome = "self";
+    } else if (hits === expectedCount && selectedList.length === expectedCount) {
+      reviewOutcome = "correct";
+    } else {
+      reviewOutcome = "wrong";
+    }
     byId("answer-summary").textContent = settings.choiceStats ? `正确答案：${letters(card.answers) || "未作答"} · 你的作答：${letters(selectedList) || "未作答"} · 命中：${hits}/${card.answers.length || 1}` : `正确答案：${letters(card.answers) || "未作答"}`;
   }
   function renderFill() {
-    const rows = collectClozeTokens(card.question).map((token, index) => {
+    const tokens = collectClozeTokens(resolvedQuestion.question);
+    let hasAnyDraft = false;
+    let allMatched = tokens.length > 0;
+    const rows = tokens.map((token, index) => {
       const value = fillDraft[String(index + 1)] || "";
+      if (trim(value)) {
+        hasAnyDraft = true;
+      }
       const matched = trim(value) === trim(token.answer);
+      if (!matched) {
+        allMatched = false;
+      }
       return `<div class="result-row"><span class="result-index">空${index + 1}</span><span class="result-user ${matched ? "is-correct" : "is-wrong"}">${escapeHtml(value || "未填写")}</span><span class="result-answer">正确答案：${escapeHtml(token.answer)}</span></div>`;
     }).join("");
+    reviewOutcome = !hasAnyDraft ? "self" : allMatched ? "correct" : "wrong";
     byId("back-interaction").innerHTML = `<div class="result-list">${rows}</div>`;
     byId("answer-summary").textContent = "填空答案已回显";
   }
@@ -772,16 +1087,249 @@
       return;
     }
     const answer = card.answers.join(" / ") || "请结合解析阅读";
-    byId("back-interaction").innerHTML = `<div class="info-card">答案：${escapeHtml(answer)}</div>`;
-    byId("answer-summary").textContent = card.answers.join(" / ") || "已翻到背面";
+    byId("back-interaction").innerHTML = `<div class="info-card qa-answer-card"><span class="qa-answer-label">参考结论</span><div class="qa-answer-body">${normalizeMathHtml(escapeHtml(answer))}</div></div>`;
+    byId("answer-summary").textContent = card.answers.length ? "参考结论已显示" : "已翻到背面";
+  }
+  function renderConfidenceAlert() {
+    const box = document.getElementById("confidence-alert");
+    if (!box) {
+      return;
+    }
+    if (savedConfidence !== "high") {
+      box.className = "confidence-alert hidden";
+      box.innerHTML = "";
+      return;
+    }
+    const canLogMiss = hasDesktopPycmd();
+    if (reviewOutcome === "wrong") {
+      box.className = "confidence-alert is-miss";
+      box.innerHTML = `<span class="confidence-alert-text">高置信度打脸：自评「稳」但答错了，这类错觉记忆最值得立刻修正。</span>${canLogMiss ? `<button id="confidence-log-miss" class="portal-btn portal-btn-danger" type="button" data-kbd="${SHORTCUTS.back.confidenceMiss.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.confidenceMiss}">记入盲区日志</button>` : ""}`;
+    } else if (reviewOutcome === "self") {
+      box.className = "confidence-alert is-remind";
+      box.innerHTML = `<span class="confidence-alert-text">自评「稳」· 若刚才其实没想对，按 Again 并记录盲区。</span>${canLogMiss ? `<button id="confidence-log-miss" class="portal-btn" type="button" data-kbd="${SHORTCUTS.back.confidenceMiss.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.confidenceMiss}">其实想错了</button>` : ""}`;
+    } else {
+      box.className = "confidence-alert hidden";
+      box.innerHTML = "";
+      return;
+    }
+    const logBtn = document.getElementById("confidence-log-miss");
+    if (logBtn) {
+      logBtn.onclick = () => {
+        sendPortalCommand("confidence_miss", {
+          card_id: card.id,
+          topic_repo: umbilical.topicRepo,
+          deck: card.deck,
+          question: htmlToText(resolvedQuestion.question).slice(0, 140)
+        });
+        logBtn.textContent = "已记盲区";
+        logBtn.disabled = true;
+      };
+    }
+  }
+  function renderPortalPanel() {
+    var _a;
+    const panel = document.getElementById("portal-panel");
+    if (!panel) {
+      return;
+    }
+    if (!isDesktopPortalAvailable(umbilical)) {
+      panel.className = "portal-panel hidden";
+      panel.innerHTML = "";
+      return;
+    }
+    const stability = portalState == null ? void 0 : portalState.stability;
+    const lapses = (_a = portalState == null ? void 0 : portalState.lapses) != null ? _a : 0;
+    const isLeech = lapses >= 3;
+    const isReadyToTransfer = typeof stability === "number" && stability >= 21;
+    const questionPreview = htmlToText(resolvedQuestion.question).slice(0, 140);
+    const metaParts = [];
+    if (umbilical.topicRepo) {
+      metaParts.push(`主题：${umbilical.topicRepo}`);
+    }
+    if (typeof stability === "number") {
+      metaParts.push(`稳定度 ${Math.round(stability)}d`);
+    }
+    if (typeof (portalState == null ? void 0 : portalState.lapses) === "number") {
+      metaParts.push(`遗忘 ${portalState.lapses} 次`);
+    }
+    const statusChip = isLeech ? '<span class="portal-badge portal-badge-danger">水蛭警戒</span>' : isReadyToTransfer ? '<span class="portal-badge portal-badge-good">已达迁移门槛</span>' : "";
+    const buttons = [];
+    if (umbilical.topicRepo) {
+      buttons.push(`<button class="portal-btn" id="portal-cheatsheet-btn" type="button" data-kbd="${SHORTCUTS.back.portalCheatsheet.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.portalCheatsheet}">看20行骨架</button>`);
+      buttons.push(
+        `<button class="portal-btn${isReadyToTransfer ? " portal-btn-highlight" : ""}" id="portal-task-btn" type="button" data-kbd="${SHORTCUTS.back.portalTask.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.portalTask}">实操 / 深挖</button>`
+      );
+      buttons.push(`<button class="portal-btn" id="portal-understand-btn" type="button" data-kbd="${SHORTCUTS.back.portalUnderstand.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.portalUnderstand}">无压重讲</button>`);
+    }
+    if (umbilical.mnLink) {
+      buttons.push(`<button class="portal-btn" id="portal-mn-btn" type="button" data-kbd="${SHORTCUTS.back.portalMn.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.portalMn}">回 MarginNote 书页</button>`);
+    }
+    if (umbilical.topicRepo || isLeech) {
+      buttons.push(
+        `<button class="portal-btn${isLeech ? " portal-btn-danger" : ""}" id="portal-leech-btn" type="button" data-kbd="${SHORTCUTS.back.portalLeech.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.portalLeech}">水蛭急救</button>`
+      );
+    }
+    panel.className = "portal-panel";
+    panel.innerHTML = `
+    <div class="portal-head">
+      <div class="portal-title">双线学习传送门</div>
+      <div class="portal-meta">${escapeHtml(metaParts.join(" · "))}${statusChip}</div>
+    </div>
+    ${buttons.length ? `<div class="portal-actions">${buttons.join("")}</div>` : ""}
+    <pre id="portal-cheatsheet" class="portal-cheatsheet hidden"></pre>
+    <div class="portal-capture">
+      <input id="portal-capture-input" class="portal-capture-input" type="text" placeholder="复习冒出新概念？按 / 聚焦，回车静默入重线池…" aria-keyshortcuts="${SHORTCUTS.back.portalCapture}">
+      <button id="portal-capture-btn" class="portal-btn" type="button">入池</button>
+    </div>
+    <div id="portal-capture-status" class="portal-capture-status hidden" role="status" aria-live="polite"></div>
+  `;
+    const cheatsheetEl = document.getElementById("portal-cheatsheet");
+    const portalWindow = window;
+    portalWindow.__ankiPortalShowCheatsheet = (text) => {
+      if (!cheatsheetEl) {
+        return;
+      }
+      cheatsheetEl.textContent = text;
+      cheatsheetEl.classList.remove("hidden");
+    };
+    const cheatsheetBtn = document.getElementById("portal-cheatsheet-btn");
+    if (cheatsheetBtn) {
+      cheatsheetBtn.onclick = () => {
+        if (cheatsheetEl && !cheatsheetEl.classList.contains("hidden") && cheatsheetEl.textContent) {
+          cheatsheetEl.classList.add("hidden");
+          return;
+        }
+        sendPortalCommand("cheatsheet", {
+          topic_repo: umbilical.topicRepo,
+          card_id: card.id
+        });
+      };
+    }
+    const launch = (mode) => {
+      sendPortalCommand("launch", {
+        mode,
+        topic_repo: umbilical.topicRepo,
+        card_id: card.id,
+        deck: card.deck,
+        lapses,
+        question: questionPreview
+      });
+    };
+    const taskBtn = document.getElementById("portal-task-btn");
+    if (taskBtn) {
+      taskBtn.onclick = () => launch("task");
+    }
+    const understandBtn = document.getElementById("portal-understand-btn");
+    if (understandBtn) {
+      understandBtn.onclick = () => launch("understand");
+    }
+    const leechBtn = document.getElementById("portal-leech-btn");
+    if (leechBtn) {
+      leechBtn.onclick = () => launch("leech");
+    }
+    const mnBtn = document.getElementById("portal-mn-btn");
+    if (mnBtn) {
+      mnBtn.onclick = () => {
+        sendPortalCommand("open_mn", { url: umbilical.mnLink });
+      };
+    }
+    const captureInput = document.getElementById("portal-capture-input");
+    const captureBtn = document.getElementById("portal-capture-btn");
+    const captureStatus = document.getElementById("portal-capture-status");
+    const submitCapture = () => {
+      if (!captureInput) {
+        return;
+      }
+      const term = trim(captureInput.value);
+      if (!term) {
+        return;
+      }
+      sendPortalCommand("capture", {
+        term,
+        source_card: card.id,
+        topic_repo: umbilical.topicRepo
+      });
+      captureInput.value = "";
+      if (captureStatus) {
+        captureStatus.textContent = `已静默入重线池：${term}`;
+        captureStatus.classList.remove("hidden");
+      }
+    };
+    if (captureBtn) {
+      captureBtn.onclick = submitCapture;
+    }
+    if (captureInput) {
+      captureInput.onkeydown = (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          submitCapture();
+        }
+      };
+    }
+  }
+  function bindKeyboardShortcuts() {
+    const buttonMap = {
+      [SHORTCUTS.back.confidenceMiss]: "confidence-log-miss",
+      [SHORTCUTS.back.portalCheatsheet]: "portal-cheatsheet-btn",
+      [SHORTCUTS.back.portalTask]: "portal-task-btn",
+      [SHORTCUTS.back.portalUnderstand]: "portal-understand-btn",
+      [SHORTCUTS.back.portalMn]: "portal-mn-btn",
+      [SHORTCUTS.back.portalLeech]: "portal-leech-btn"
+    };
+    registerKeydownHandler((event) => {
+      if (isEditableTarget(event.target)) {
+        if (event.key === "Escape") {
+          event.target.blur();
+          event.preventDefault();
+        }
+        return;
+      }
+      const key = normalizeShortcutKey(event);
+      if (!key) {
+        return;
+      }
+      if (isShortcutHelpOpen()) {
+        if (key === "Escape" || key === SHORTCUTS.common.help) {
+          event.preventDefault();
+          closeShortcutHelpModal();
+        }
+        return;
+      }
+      if (key === SHORTCUTS.common.help) {
+        event.preventDefault();
+        toggleShortcutHelpModal("back");
+        return;
+      }
+      if (key === SHORTCUTS.back.portalCapture) {
+        const input = document.getElementById("portal-capture-input");
+        if (input) {
+          event.preventDefault();
+          input.focus();
+        }
+        return;
+      }
+      const targetId = buttonMap[key];
+      if (!targetId) {
+        return;
+      }
+      const button = document.getElementById(targetId);
+      if (button && !button.disabled) {
+        event.preventDefault();
+        button.click();
+      }
+    });
   }
   function main() {
+    closeShortcutHelpModal();
     setTheme(settings.theme);
     renderHeader();
     renderPrompt();
     renderInteraction();
+    renderConfidenceAlert();
     renderNotes();
+    renderPortalPanel();
     mountAudio(byId("audio-panel"), card.audio);
+    bindKeyboardShortcuts();
     clearReviewState(stateKey);
     queueMathTypeset(["prompt", "back-interaction", "notes-panel"]);
   }

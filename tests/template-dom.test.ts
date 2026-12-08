@@ -37,6 +37,7 @@ function renderTemplate(
   side: "front" | "back",
   overrides: Partial<TemplateFieldValues>,
   storedSettings?: Record<string, unknown>,
+  beforeParseHook?: (window: JSDOM["window"]) => void,
 ): JSDOM {
   const fields = { ...EMPTY_FIELDS, ...overrides };
   let template = fs.readFileSync(path.join(process.cwd(), `${side}.html`), "utf8");
@@ -62,6 +63,9 @@ function renderTemplate(
     beforeParse(window) {
       if (storedSettings) {
         window.localStorage.setItem("AAS-SETTINGS", JSON.stringify(storedSettings));
+      }
+      if (beforeParseHook) {
+        beforeParseHook(window);
       }
     },
   });
@@ -207,5 +211,303 @@ describe("generated template field contract", () => {
     expect(modal?.getAttribute("role")).toBe("dialog");
     expect(modal?.getAttribute("aria-modal")).toBe("true");
     expect(modal?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("keeps question variants consistent from front to back and clears variant state", () => {
+    const fields: Partial<TemplateFieldValues> = {
+      id: "VAR-1",
+      type: "qa",
+      question: "Primary stem",
+      answer: "Canonical answer",
+      extra: JSON.stringify({ variants: ["Variant stem A", "Variant stem B"] }),
+    };
+    const front = renderTemplate("front", fields, undefined, (win) => {
+      win.Math.random = () => 0.99;
+    });
+    expect(front.window.document.getElementById("prompt")?.textContent).toBe("Variant stem B");
+    expect(front.window.document.getElementById("variant-badge")?.textContent).toBe("变体 3/3");
+    const savedEntries: Array<[string, string]> = [];
+    for (let i = 0; i < front.window.sessionStorage.length; i += 1) {
+      const k = front.window.sessionStorage.key(i);
+      if (k) {
+        savedEntries.push([k, front.window.sessionStorage.getItem(k) || ""]);
+      }
+    }
+    front.window.close();
+
+    const back = renderTemplate("back", fields, undefined, (win) => {
+      for (const [k, v] of savedEntries) {
+        win.sessionStorage.setItem(k, v);
+      }
+    });
+    expect(back.window.document.getElementById("prompt")?.textContent).toBe("Variant stem B");
+    expect(back.window.document.getElementById("variant-badge")?.textContent).toBe("变体 3/3");
+    expect(back.window.sessionStorage.length).toBe(0);
+    back.window.close();
+  });
+
+  it("renders salience role without confidence bar", () => {
+    const dom = renderTemplate("front", {
+      id: "SAL-1",
+      type: "qa",
+      question: "What trade-off showed up in your project this week?",
+      extra: JSON.stringify({ role: "salience", topic_repo: "abstraction" }),
+    });
+    const doc = dom.window.document;
+    expect(doc.getElementById("card-type")?.textContent).toBe("启明卡");
+    expect(doc.querySelector(".salience-card")).not.toBeNull();
+    expect(doc.getElementById("confidence-bar")?.classList.contains("hidden")).toBe(true);
+    dom.window.close();
+  });
+
+  it("activates recall-before-recognition scaffold when FSRS stability >= 21 days", () => {
+    const dom = renderTemplate("front", CHOICE_FIELDS, undefined, (win) => {
+      Object.assign(win, { __ankiPortalState: { stability: 28.4, lapses: 0, reps: 5 } });
+    });
+    const doc = dom.window.document;
+    expect(doc.querySelectorAll(".option-card")).toHaveLength(0);
+    expect(doc.querySelector(".choice-gate-message")?.textContent).toContain("稳定度已达 28 天");
+    expect(doc.getElementById("choice-reveal")).not.toBeNull();
+    dom.window.close();
+  });
+
+  it("flags high-confidence misses and renders desktop portal only when pycmd exists", () => {
+    const fields: Partial<TemplateFieldValues> = {
+      ...CHOICE_FIELDS,
+      id: "PORTAL-1",
+      extra: JSON.stringify({ topic_repo: "威猛先生", mn_link: "marginnote5app://note/123" }),
+    };
+
+    // Mobile / AnkiWeb (no pycmd) -> portal panel stays hidden
+    const mobileBack = renderTemplate("back", fields);
+    expect(mobileBack.window.document.getElementById("portal-panel")?.classList.contains("hidden")).toBe(true);
+    mobileBack.window.close();
+
+    // Desktop front: mark confidence "high", choose wrong option 1 (answer is 2)
+    const front = renderTemplate("front", fields, { autoFlip: false });
+    const highBtn = front.window.document.querySelector<HTMLButtonElement>('[data-confidence="high"]');
+    highBtn?.click();
+    const firstOpt = front.window.document.querySelector<HTMLButtonElement>('[data-option-key="1"]');
+    firstOpt?.click();
+    const sessionDump: Record<string, string> = {};
+    for (let i = 0; i < front.window.sessionStorage.length; i += 1) {
+      const k = front.window.sessionStorage.key(i);
+      if (k) {
+        sessionDump[k] = front.window.sessionStorage.getItem(k) || "";
+      }
+    }
+    front.window.close();
+
+    // Desktop back with pycmd + leech state
+    const sent: string[] = [];
+    const back = renderTemplate("back", fields, undefined, (win) => {
+      for (const [k, v] of Object.entries(sessionDump)) {
+        win.sessionStorage.setItem(k, v);
+      }
+      Object.assign(win, {
+        pycmd: (msg: string) => sent.push(msg),
+        __ankiPortalEnabled: true,
+        __ankiPortalState: { stability: 24, lapses: 3, reps: 7 },
+      });
+    });
+    const doc = back.window.document;
+    expect(doc.getElementById("confidence-alert")?.classList.contains("is-miss")).toBe(true);
+    expect(doc.getElementById("portal-panel")?.classList.contains("hidden")).toBe(false);
+    expect(doc.getElementById("portal-leech-btn")?.classList.contains("portal-btn-danger")).toBe(true);
+    expect(doc.getElementById("portal-task-btn")?.classList.contains("portal-btn-highlight")).toBe(true);
+
+    doc.getElementById("confidence-log-miss")?.click();
+    doc.getElementById("portal-cheatsheet-btn")?.click();
+    doc.getElementById("portal-mn-btn")?.click();
+
+    const captureInput = doc.getElementById("portal-capture-input") as HTMLInputElement;
+    captureInput.value = "次氯酸钠";
+    doc.getElementById("portal-capture-btn")?.click();
+    expect(doc.getElementById("portal-capture-status")?.textContent).toContain("次氯酸钠");
+
+    // Verify safe text-only cheatsheet callback (no XSS)
+    const portalWin = back.window as unknown as { __ankiPortalShowCheatsheet?: (text: string) => void };
+    portalWin.__ankiPortalShowCheatsheet?.("<img src=x onerror=alert(1)>\n骨架第一行");
+    const sheet = doc.getElementById("portal-cheatsheet");
+    expect(sheet?.classList.contains("hidden")).toBe(false);
+    expect(sheet?.querySelector("img")).toBeNull();
+    expect(sheet?.textContent).toContain("骨架第一行");
+
+    expect(sent.some((m) => m.startsWith("dtp:confidence_miss:"))).toBe(true);
+    expect(sent.some((m) => m.startsWith("dtp:cheatsheet:"))).toBe(true);
+    expect(sent.some((m) => m.startsWith("dtp:open_mn:"))).toBe(true);
+    expect(sent.some((m) => m.startsWith("dtp:capture:"))).toBe(true);
+    back.window.close();
+  });
+
+  it("supports front keyboard shortcuts for confidence, manual reveal, choice options, and settings", () => {
+    const dom = renderTemplate("front", CHOICE_FIELDS, { choiceDisplay: "manual", autoFlip: false });
+    const win = dom.window;
+    const doc = win.document;
+    const press = (key: string, init: KeyboardEventInit = {}) => {
+      doc.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+    };
+
+    // Confidence rating: z (稳) -> x (糊) -> x (toggle off) -> c (蒙), ignore Cmd+Z / Ctrl+C
+    press("z");
+    expect(doc.querySelector('[data-confidence="high"]')?.classList.contains("is-active")).toBe(true);
+    press("c", { ctrlKey: true });
+    expect(doc.querySelector('[data-confidence="high"]')?.classList.contains("is-active")).toBe(true);
+    press("x");
+    expect(doc.querySelector('[data-confidence="medium"]')?.classList.contains("is-active")).toBe(true);
+    press("x");
+    expect(doc.querySelector(".confidence-chip.is-active")).toBeNull();
+    press("c");
+    expect(doc.querySelector('[data-confidence="low"]')?.classList.contains("is-active")).toBe(true);
+
+    // Settings modal via ',' (and Chinese '，') suppresses card shortcuts while open
+    press("，");
+    expect(doc.getElementById("settings-modal")?.classList.contains("hidden")).toBe(false);
+    press("q");
+    expect(doc.querySelectorAll(".option-card")).toHaveLength(0);
+    press("Escape");
+    expect(doc.getElementById("settings-modal")?.classList.contains("hidden")).toBe(true);
+
+    // Manual choice reveal via 'q', then select option B via 'g'
+    press("q");
+    expect(doc.querySelectorAll(".option-card")).toHaveLength(4);
+    press("g");
+    const selected = doc.querySelector(".option-card.selected-option");
+    expect(selected?.getAttribute("data-option-key")).toBe("2");
+    dom.window.close();
+  });
+
+  it("supports fill and occlusion keyboard shortcuts without hijacking text input", () => {
+    const fillDom = renderTemplate("front", {
+      id: "FILL-KBD",
+      type: "fill",
+      question: "TCP hits {{c1::ssthresh::threshold}}.",
+      answer: "ssthresh",
+    }, { autoFlip: false });
+    const fWin = fillDom.window;
+    const fDoc = fWin.document;
+    fDoc.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "f", bubbles: true, cancelable: true }));
+    const input = fDoc.querySelector(".fill-input") as HTMLInputElement;
+    expect(fDoc.activeElement).toBe(input);
+
+    // Typing 'z' inside input must NOT toggle confidence
+    input.value = "z";
+    input.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "z", bubbles: true, cancelable: true }));
+    expect(fDoc.querySelector(".confidence-chip.is-active")).toBeNull();
+
+    // Escape blurs input, then 'w' clears input
+    input.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(fDoc.activeElement).not.toBe(input);
+    fDoc.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true }));
+    expect((fDoc.querySelector(".fill-input") as HTMLInputElement).value).toBe("");
+    fillDom.window.close();
+
+    const occDom = renderTemplate("front", {
+      id: "OCC-KBD",
+      type: "occlusion",
+      extra: JSON.stringify({
+        masks: [
+          { id: "1", x: 10, y: 10, w: 20, h: 20, label: "A" },
+          { id: "2", x: 40, y: 40, w: 20, h: 20, label: "B" },
+        ],
+      }),
+      occlusionImage: '<img src="red.png">',
+    });
+    const oWin = occDom.window;
+    const oDoc = oWin.document;
+    oDoc.dispatchEvent(new oWin.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
+    expect(oDoc.querySelectorAll(".occlusion-mask.is-revealed")).toHaveLength(1);
+    oDoc.dispatchEvent(new oWin.KeyboardEvent("keydown", { key: "w", bubbles: true, cancelable: true }));
+    expect(oDoc.querySelectorAll(".occlusion-mask.is-revealed")).toHaveLength(2);
+    occDom.window.close();
+  });
+
+  it("supports back portal and confidence-miss shortcuts and cleans up front listeners on reuse", () => {
+    const fields: Partial<TemplateFieldValues> = {
+      ...CHOICE_FIELDS,
+      id: "BACK-KBD",
+      extra: JSON.stringify({ topic_repo: "os", mn_link: "marginnote5app://note/1" }),
+    };
+    const sent: string[] = [];
+    const dom = renderTemplate("back", fields, undefined, (win) => {
+      win.sessionStorage.setItem(`AAS-CONFIDENCE-${encodeURIComponent("Tests")}::BACK-KBD`, "high");
+      win.sessionStorage.setItem(`AAS-SELECTED-${encodeURIComponent("Tests")}::BACK-KBD`, "1");
+      Object.assign(win, {
+        pycmd: (msg: string) => sent.push(msg),
+        __ankiPortalEnabled: true,
+        __ankiPortalState: { stability: 24, lapses: 3, reps: 7 },
+      });
+    });
+    const win = dom.window;
+    const doc = win.document;
+    const press = (key: string) => {
+      doc.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    };
+
+    press("x");
+    press("g");
+    press("p");
+    press("w");
+    press("n");
+    press("l");
+    expect(sent.some((m) => m.startsWith("dtp:confidence_miss:"))).toBe(true);
+    expect(sent.some((m) => m.startsWith("dtp:cheatsheet:"))).toBe(true);
+    expect(sent.some((m) => m.includes('"mode":"task"'))).toBe(true);
+    expect(sent.some((m) => m.includes('"mode":"understand"'))).toBe(true);
+    expect(sent.some((m) => m.startsWith("dtp:open_mn:"))).toBe(true);
+    expect(sent.some((m) => m.includes('"mode":"leech"'))).toBe(true);
+
+    // '/' focuses capture input; typing 'g' inside it does not re-trigger cheatsheet
+    const beforeCount = sent.length;
+    press("/");
+    const captureInput = doc.getElementById("portal-capture-input") as HTMLInputElement;
+    expect(doc.activeElement).toBe(captureInput);
+    captureInput.dispatchEvent(new win.KeyboardEvent("keydown", { key: "g", bubbles: true, cancelable: true }));
+    expect(sent.length).toBe(beforeCount);
+    captureInput.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(doc.activeElement).not.toBe(captureInput);
+    dom.window.close();
+  });
+
+  it("toggles the shortcut help modal via '?' / '？' on both front and back and suppresses card keys while open", () => {
+    const frontDom = renderTemplate("front", CHOICE_FIELDS, { autoFlip: false });
+    const fWin = frontDom.window;
+    const fDoc = fWin.document;
+    fDoc.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true }));
+    const fModal = fDoc.getElementById("shortcut-help-modal");
+    expect(fModal?.classList.contains("hidden")).toBe(false);
+    expect(fModal?.textContent).toContain("把握度自评");
+
+    // While help modal is open, 'z' must not mark confidence
+    fDoc.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "z", bubbles: true, cancelable: true }));
+    expect(fDoc.querySelector(".confidence-chip.is-active")).toBeNull();
+
+    // Pressing '？' closes help modal
+    fDoc.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "？", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(fModal?.classList.contains("hidden")).toBe(true);
+
+    // Header '?' button also opens it, and Escape closes it
+    fDoc.getElementById("shortcuts-trigger")?.click();
+    expect(fModal?.classList.contains("hidden")).toBe(false);
+    fDoc.dispatchEvent(new fWin.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(fModal?.classList.contains("hidden")).toBe(true);
+    frontDom.window.close();
+
+    const backSent: string[] = [];
+    const backDom = renderTemplate("back", {
+      ...CHOICE_FIELDS,
+      extra: JSON.stringify({ topic_repo: "os" }),
+    }, undefined, (win) => {
+      Object.assign(win, { pycmd: (msg: string) => backSent.push(msg), __ankiPortalEnabled: true });
+    });
+    const bWin = backDom.window;
+    const bDoc = bWin.document;
+    bDoc.dispatchEvent(new bWin.KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(bDoc.getElementById("shortcut-help-modal")?.classList.contains("hidden")).toBe(false);
+    bDoc.dispatchEvent(new bWin.KeyboardEvent("keydown", { key: "g", bubbles: true, cancelable: true }));
+    expect(backSent).toEqual([]);
+    bDoc.dispatchEvent(new bWin.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(bDoc.getElementById("shortcut-help-modal")?.classList.contains("hidden")).toBe(true);
+    backDom.window.close();
   });
 });

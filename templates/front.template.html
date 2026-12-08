@@ -68,23 +68,27 @@
 
 <div id="app" class="app-shell">
   <div class="card-shell">
-    <div class="card-toolbar">
-      <div id="deck-name" class="deck-name"></div>
-      <button id="settings-trigger" class="ghost-button" type="button" aria-haspopup="dialog"
-        aria-controls="settings-modal" aria-expanded="false">卡片设置</button>
-    </div>
-
     <div class="card-head">
       <div class="card-meta">
         <span id="card-id" class="card-id"></span>
         <span id="card-type" class="card-type"></span>
+        <span id="variant-badge" class="variant-badge hidden"></span>
+        <span id="deck-name" class="deck-name"></span>
       </div>
-      <div id="tag-bar" class="tag-bar"></div>
+      <div class="card-head-right">
+        <div id="tag-bar" class="tag-bar"></div>
+        <button id="shortcuts-trigger" class="ghost-button settings-pill desktop-only-control" type="button"
+          aria-haspopup="dialog" aria-controls="shortcut-help-modal" aria-expanded="false" aria-keyshortcuts="?"
+          title="快捷键说明 (?)">?</button>
+        <button id="settings-trigger" class="ghost-button settings-pill" type="button" aria-haspopup="dialog"
+          aria-controls="settings-modal" aria-expanded="false" data-kbd="," aria-keyshortcuts="," title="卡片设置 (,)">设置</button>
+      </div>
     </div>
 
     <div id="prompt" class="prompt"></div>
     <div id="front-interaction" class="interaction-area"></div>
     <div id="front-controls" class="control-row"></div>
+    <div id="confidence-bar" class="confidence-bar hidden" role="group" aria-label="把握度自评"></div>
     <div id="front-notes" class="notes-panel notes-panel-front hidden"></div>
     <div id="audio-panel" class="audio-panel"></div>
   </div>

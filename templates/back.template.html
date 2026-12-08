@@ -68,23 +68,25 @@
 
 <div id="app" class="app-shell">
   <div class="card-shell">
-    <div class="card-toolbar">
-      <div id="deck-name" class="deck-name"></div>
-      <div id="answer-summary" class="answer-summary"></div>
-    </div>
-
     <div class="card-head">
       <div class="card-meta">
         <span id="card-id" class="card-id"></span>
         <span id="card-type" class="card-type"></span>
+        <span id="variant-badge" class="variant-badge hidden"></span>
+        <span id="deck-name" class="deck-name"></span>
       </div>
-      <div id="tag-bar" class="tag-bar"></div>
+      <div class="card-head-right">
+        <div id="answer-summary" class="answer-summary"></div>
+      </div>
     </div>
 
     <div id="prompt" class="prompt"></div>
     <div id="back-interaction" class="interaction-area"></div>
+    <div id="confidence-alert" class="confidence-alert hidden"></div>
     <div id="notes-panel" class="notes-panel"></div>
+    <div id="portal-panel" class="portal-panel hidden"></div>
     <div id="audio-panel" class="audio-panel"></div>
+    <div id="tag-bar" class="tag-bar tag-bar-footer"></div>
   </div>
 </div>
 

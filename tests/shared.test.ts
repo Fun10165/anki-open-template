@@ -2,13 +2,17 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  ANKI_RESERVED_KEYS,
   DEFAULT_SETTINGS,
+  SHORTCUTS,
   cardStateKey,
   collectClozeTokens,
   loadSettings,
   normalizeMasks,
   normalizeMathHtml,
   normalizeOcclusionImageHtml,
+  normalizeShortcutKey,
+  registerKeydownHandler,
   renderCloze,
   renderInlineCloze,
   saveSettings,
@@ -20,6 +24,17 @@ describe("safe field rendering", () => {
     expect(result).toContain("<code>echo $HOME</code>");
     expect(result).toContain("<pre>$5</pre>");
     expect(result).toContain("<span>\\(x\\)</span>");
+  });
+
+  it("renders inline markdown code, bold, and tier badges safely without XSS", () => {
+    const result = normalizeMathHtml("[必然约束] 执行 `int t = x + 1;` 与 **$HOME** 时不解析 `$x$` 但解析 $y$");
+    const container = document.createElement("div");
+    container.innerHTML = result;
+    expect(container.querySelector(".tier-forced")?.textContent).toBe("必然约束");
+    const codes = Array.from(container.querySelectorAll("code.inline-code")).map((el) => el.textContent);
+    expect(codes).toEqual(["int t = x + 1;", "$x$"]);
+    expect(container.querySelector("strong")?.textContent).toBe("$HOME");
+    expect(container.innerHTML).toContain("\\(y\\)");
   });
 
   it("removes executable markup from rich HTML", () => {
@@ -113,6 +128,14 @@ describe("normalized state and data", () => {
     expect(settings.randomOptions).toBe(true);
   });
 
+  it("hides front notes by default and migrates legacy unversioned showNotesFront", () => {
+    expect(loadSettings().showNotesFront).toBe(false);
+    window.localStorage.setItem("AAS-SETTINGS", JSON.stringify({ showNotesFront: true }));
+    expect(loadSettings().showNotesFront).toBe(false);
+    saveSettings({ ...DEFAULT_SETTINGS, showNotesFront: true });
+    expect(loadSettings().showNotesFront).toBe(true);
+  });
+
   it("persists choice display settings and clamps delay boundaries", () => {
     saveSettings({ ...DEFAULT_SETTINGS, choiceDisplay: "manual", choiceDelayMs: -250 });
     expect(loadSettings()).toMatchObject({ choiceDisplay: "manual", choiceDelayMs: 0 });
@@ -138,5 +161,49 @@ describe("normalized state and data", () => {
     expect(collectClozeTokens("{{c1::vector&lt;int&gt;::type}}")).toEqual([
       { answer: "vector<int>", hint: "type" },
     ]);
+  });
+});
+
+describe("keyboard shortcut invariants", () => {
+  it("never collides with Anki Desktop reserved shortcuts", () => {
+    const allFrontKeys = [
+      SHORTCUTS.front.confidenceHigh,
+      SHORTCUTS.front.confidenceMedium,
+      SHORTCUTS.front.confidenceLow,
+      SHORTCUTS.front.choiceReveal,
+      ...SHORTCUTS.front.choiceOptions,
+      SHORTCUTS.front.fillFocus,
+      SHORTCUTS.front.fillSubmit,
+      SHORTCUTS.front.fillClear,
+      SHORTCUTS.front.maskNext,
+      SHORTCUTS.front.maskToggle,
+      SHORTCUTS.front.settings,
+    ];
+    const allBackKeys = Object.values(SHORTCUTS.back);
+    for (const key of [SHORTCUTS.common.help, ...allFrontKeys, ...allBackKeys]) {
+      expect(ANKI_RESERVED_KEYS.has(key)).toBe(false);
+    }
+    expect(new Set(allBackKeys).size).toBe(allBackKeys.length);
+  });
+
+  it("normalizes single keys, tolerates Chinese punctuation, and ignores modifiers", () => {
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "Z" }))).toBe("z");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "?", shiftKey: true }))).toBe("?");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "？", shiftKey: true }))).toBe("?");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "，" }))).toBe(",");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "、" }))).toBe("/");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "z", metaKey: true }))).toBe("");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }))).toBe("");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "x", altKey: true }))).toBe("");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "z", shiftKey: true }))).toBe("");
+    expect(normalizeShortcutKey(new KeyboardEvent("keydown", { key: "z", repeat: true }))).toBe("");
+  });
+
+  it("replaces previous keydown listeners across Anki card transitions", () => {
+    const calls: string[] = [];
+    registerKeydownHandler(() => calls.push("first"));
+    registerKeydownHandler(() => calls.push("second"));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
+    expect(calls).toEqual(["second"]);
   });
 });
