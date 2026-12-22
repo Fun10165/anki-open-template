@@ -344,21 +344,27 @@ function renderOcclusion(): void {
   bindOcclusionButtons(masks);
 }
 
-function renderMindmapNode(node: MindmapNode, depth: number, budget: { count: number }): string {
+function renderMindmapNode(
+  node: MindmapNode,
+  depth: number,
+  budget: { count: number },
+  clozeCounter: { order: number },
+): string {
   if (depth > 32 || budget.count >= 1000) {
     return "";
   }
   budget.count += 1;
+  const labelHtml = renderInlineCloze(String(node.text || ""), "front", settings.fillMode, state.fillDraft, clozeCounter);
   const children = Array.isArray(node.children) ? node.children : [];
   const childHtml = children
-    .map((child) => renderMindmapNode(child, depth + 1, budget))
+    .map((child) => renderMindmapNode(child, depth + 1, budget, clozeCounter))
     .filter(Boolean)
     .join("");
   const toggle = childHtml
     ? '<button class="mindmap-toggle" type="button" aria-expanded="true" aria-label="折叠子节点">▾</button>'
     : '<span class="mindmap-toggle" aria-hidden="true">•</span>';
   const childrenMarkup = childHtml ? `<ul class="mindmap-children">${childHtml}</ul>` : "";
-  return `<li class="mindmap-node">${toggle}<div class="mindmap-label">${renderInlineCloze(String(node.text || ""), "front")}</div>${childrenMarkup}</li>`;
+  return `<li class="mindmap-node">${toggle}<div class="mindmap-label">${labelHtml}</div>${childrenMarkup}</li>`;
 }
 
 function bindMindmapButtons(): void {
@@ -378,9 +384,26 @@ function bindMindmapButtons(): void {
 function renderMindmap(): void {
   const tree = Array.isArray(card.extra.mindmap) ? (card.extra.mindmap as MindmapNode[]) : [];
   const budget = { count: 0 };
-  byId("front-interaction").innerHTML = `<ul class="mindmap-root">${tree.map((node) => renderMindmapNode(node, 0, budget)).join("")}</ul>`;
-  byId("front-controls").innerHTML = "";
+  const clozeCounter = { order: 0 };
+  byId("front-interaction").innerHTML = `<ul class="mindmap-root">${tree.map((node) => renderMindmapNode(node, 0, budget, clozeCounter)).join("")}</ul>`;
+  if (clozeCounter.order > 0) {
+    byId("front-controls").innerHTML = `<button class="ghost-button" type="button" id="fill-submit" data-kbd="${SHORTCUTS.front.fillSubmit.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.fillSubmit}">检查填写</button><button class="ghost-button" type="button" id="fill-clear" data-kbd="${SHORTCUTS.front.fillClear.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.fillClear}">清空输入</button>`;
+    byId<HTMLElement>("fill-submit").onclick = () => {
+      persistFillDraft();
+      if (settings.autoFlip) {
+        revealAnswer();
+      }
+    };
+    byId<HTMLElement>("fill-clear").onclick = () => {
+      state.fillDraft = {};
+      saveSessionState(STORAGE_KEYS.fillPrefix, stateKey, "{}");
+      renderMindmap();
+    };
+  } else {
+    byId("front-controls").innerHTML = "";
+  }
   bindMindmapButtons();
+  bindFillInputs();
 }
 
 function renderNotes(): void {
@@ -639,7 +662,7 @@ function bindKeyboardShortcuts(): void {
       return;
     }
 
-    if (card.kind === "fill") {
+    if (card.kind === "fill" || card.kind === "mindmap") {
       if (key === SHORTCUTS.front.fillFocus) {
         if (focusFirstEmptyFillInput()) {
           event.preventDefault();

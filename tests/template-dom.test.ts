@@ -131,6 +131,7 @@ describe("generated template field contract", () => {
     const document = dom.window.document;
     const image = document.querySelector(".occlusion-canvas img");
     expect(image?.classList.contains("occlusion-image")).toBe(true);
+    expect(image?.getAttribute("src")).toBe("red.png");
     expect(image?.hasAttribute("onerror")).toBe(false);
     expect(document.querySelector(".occlusion-mask img")).toBeNull();
     expect(document.documentElement.dataset.injected).toBeUndefined();
@@ -242,6 +243,56 @@ describe("generated template field contract", () => {
     });
     expect(back.window.document.getElementById("prompt")?.textContent).toBe("Variant stem B");
     expect(back.window.document.getElementById("variant-badge")?.textContent).toBe("变体 3/3");
+    expect(back.window.sessionStorage.length).toBe(0);
+    back.window.close();
+  });
+
+  it("supports fill cards with extra.variants and SuperMemo random_one cloze expansion", () => {
+    const fields: Partial<TemplateFieldValues> = {
+      id: "FILL-VAR-1",
+      type: "fill",
+      question: "A 是 {{c1::发端::角}}，B 是 {{c2::收端::角}}",
+      answer: "发端 || 收端",
+      extra: JSON.stringify({
+        cloze_mode: "random_one",
+        variants: [
+          "反向问：{{c1::收端}} 接收来自 {{c2::发端}} 的帧",
+          "无挖空的无效变体应被忽略",
+        ],
+      }),
+    };
+    // Pool has 2 valid stems x 2 clozes = 4 items; 0.6 picks index 2 ("反向问：{{c1::收端}} 接收来自 发端 的帧")
+    const front = renderTemplate("front", fields, undefined, (win) => {
+      win.Math.random = () => 0.6;
+    });
+    const frontDoc = front.window.document;
+    expect(frontDoc.getElementById("variant-badge")?.textContent).toBe("变体 3/4");
+    const inputs = frontDoc.querySelectorAll<HTMLInputElement>("input.fill-input");
+    expect(inputs).toHaveLength(1);
+    expect(frontDoc.getElementById("prompt")?.textContent).toContain("接收来自 发端 的帧");
+    inputs[0].value = "收端";
+    inputs[0].dispatchEvent(new front.window.Event("input", { bubbles: true }));
+
+    const savedEntries: Array<[string, string]> = [];
+    for (let i = 0; i < front.window.sessionStorage.length; i += 1) {
+      const k = front.window.sessionStorage.key(i);
+      if (k) {
+        savedEntries.push([k, front.window.sessionStorage.getItem(k) || ""]);
+      }
+    }
+    front.window.close();
+
+    const back = renderTemplate("back", fields, undefined, (win) => {
+      for (const [k, v] of savedEntries) {
+        win.sessionStorage.setItem(k, v);
+      }
+    });
+    const backDoc = back.window.document;
+    expect(backDoc.getElementById("variant-badge")?.textContent).toBe("变体 3/4");
+    const rows = backDoc.querySelectorAll(".result-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].querySelector(".result-user")?.classList.contains("is-correct")).toBe(true);
+    expect(rows[0].querySelector(".result-answer")?.textContent).toContain("收端");
     expect(back.window.sessionStorage.length).toBe(0);
     back.window.close();
   });
@@ -509,5 +560,82 @@ describe("generated template field contract", () => {
     bDoc.dispatchEvent(new bWin.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     expect(bDoc.getElementById("shortcut-help-modal")?.classList.contains("hidden")).toBe(true);
     backDom.window.close();
+  });
+
+  it("renders SuperMemo-style source backlink on both mobile (offline excerpt) and desktop (pycmd drawer + openers)", () => {
+    const sourceExtra = JSON.stringify({
+      topic_repo: "networks-notes/units/u01-physical-encoding",
+      source: {
+        label: "Ch2 2.6 基带编码 · 课件 p.9",
+        file: "networks-notes/units/u01-physical-encoding/lecture.md",
+        section: "基带编码",
+        pdf: "Chapter2-Physical-Layer.pdf",
+        page: 9,
+        session: "agy:00000000-0000-0000-0000-000000000001#42",
+        excerpt: "AMI 将比特 0 编为零电平，比特 1 交替编为 +1 与 -1。",
+      },
+    });
+
+    // 1) Mobile / standalone / classmate desktop without portal addon: shows location + offline verbatim drawer, hides local-file buttons & portal
+    const mobileDom = renderTemplate("back", {
+      ...CHOICE_FIELDS,
+      id: "SRC-MOB",
+      extra: sourceExtra,
+    }, undefined, (win) => {
+      // Simulate another user's Anki Desktop: pycmd exists, but __ankiPortalEnabled is NOT set
+      Object.assign(win, { pycmd: () => {} });
+    });
+    const mDoc = mobileDom.window.document;
+    const mPanel = mDoc.getElementById("source-panel");
+    expect(mPanel?.classList.contains("hidden")).toBe(false);
+    expect(mPanel?.textContent).toContain("Ch2 2.6 基带编码 · 课件 p.9");
+    expect(mDoc.getElementById("source-file-btn")).toBeNull();
+    expect(mDoc.getElementById("source-pdf-btn")).toBeNull();
+    expect(mDoc.getElementById("portal-panel")?.classList.contains("hidden")).toBe(true);
+    const mReadBtn = mDoc.getElementById("source-read-btn");
+    expect(mReadBtn?.textContent).toContain("展开原讲稿");
+    mReadBtn?.click();
+    expect(mDoc.getElementById("source-drawer")?.classList.contains("hidden")).toBe(false);
+    expect(mDoc.getElementById("source-drawer-body")?.textContent).toContain("比特 0 编为零电平");
+    mReadBtn?.click();
+    expect(mDoc.getElementById("source-drawer")?.classList.contains("hidden")).toBe(true);
+    mobileDom.window.close();
+
+    // 2) Desktop Anki (with pycmd + lapses >= 2): sends read_source / open_source / open_pdf and renders callback
+    const sent: string[] = [];
+    const deskDom = renderTemplate("back", {
+      ...CHOICE_FIELDS,
+      id: "SRC-DESK",
+      extra: sourceExtra,
+    }, undefined, (win) => {
+      Object.assign(win, {
+        pycmd: (msg: string) => sent.push(msg),
+        __ankiPortalEnabled: true,
+        __ankiPortalState: { stability: 3, lapses: 2, reps: 5 },
+      });
+    });
+    const dWin = deskDom.window as typeof deskDom.window & {
+      __ankiPortalShowSource?: (payload: { text: string; origin: string }) => void;
+    };
+    const dDoc = dWin.document;
+    expect(dDoc.getElementById("source-panel")?.classList.contains("is-lapsed")).toBe(true);
+    expect(dDoc.getElementById("source-pdf-btn")?.textContent).toContain("跳课件 p.9");
+
+    // Shortcuts: k (read_source), f (open_source), j (open_pdf)
+    dDoc.dispatchEvent(new dWin.KeyboardEvent("keydown", { key: "k", bubbles: true, cancelable: true }));
+    dDoc.dispatchEvent(new dWin.KeyboardEvent("keydown", { key: "f", bubbles: true, cancelable: true }));
+    dDoc.dispatchEvent(new dWin.KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
+    expect(sent.some((m) => m.startsWith("dtp:read_source:"))).toBe(true);
+    expect(sent.some((m) => m.startsWith("dtp:open_source:"))).toBe(true);
+    expect(sent.some((m) => m.startsWith("dtp:open_pdf:"))).toBe(true);
+
+    // Desktop callback replaces drawer content with full lecture section
+    dWin.__ankiPortalShowSource?.({
+      text: "完整讲稿段落：AMI 消除直流分量。",
+      origin: "来自本地讲稿 · lecture.md § 基带编码",
+    });
+    expect(dDoc.getElementById("source-drawer-origin")?.textContent).toContain("lecture.md § 基带编码");
+    expect(dDoc.getElementById("source-drawer-body")?.textContent).toContain("完整讲稿段落");
+    deskDom.window.close();
   });
 });

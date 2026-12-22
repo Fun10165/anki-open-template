@@ -7,6 +7,8 @@ import {
   SHORTCUTS,
   cardStateKey,
   collectClozeTokens,
+  compareFillAnswer,
+  expandRandomOneCloze,
   loadSettings,
   normalizeMasks,
   normalizeMathHtml,
@@ -92,6 +94,28 @@ describe("safe field rendering", () => {
     expect(image?.classList.contains("occlusion-image")).toBe(true);
     expect(image?.hasAttribute("onerror")).toBe(false);
   });
+
+  it("preserves iOS AnkiMobile WebView image URLs while still stripping unsafe schemes", () => {
+    const allowed = [
+      "ch2_multiplexing_4ways.png",
+      "ankimobile://media/ch2_multiplexing_4ways.png",
+      "anki-media://ch2_multiplexing_4ways.png",
+      "applewebdata://1234-5678/ch2_multiplexing_4ways.png",
+    ];
+    for (const src of allowed) {
+      const result = normalizeOcclusionImageHtml(`<img src="${src}">`);
+      const container = document.createElement("div");
+      container.innerHTML = result;
+      expect(container.querySelector("img")?.getAttribute("src")).toBe(src);
+    }
+
+    const blocked = normalizeOcclusionImageHtml('<img src="javascript:alert(1)"><img src="data:text/html,<script>1</script>">');
+    const container = document.createElement("div");
+    container.innerHTML = blocked;
+    container.querySelectorAll("img").forEach((img) => {
+      expect(img.hasAttribute("src")).toBe(false);
+    });
+  });
 });
 
 describe("normalized state and data", () => {
@@ -162,6 +186,16 @@ describe("normalized state and data", () => {
       { answer: "vector<int>", hint: "type" },
     ]);
   });
+
+  it("expands random_one multi-cloze prompts into single-cloze variants while unwrapping escaped answers", () => {
+    const prompt = "调用 {{c1::String\\::new()::构造}} 返回 {{c2::空串::值}} 耗时 {{c3::$O(1)$::复杂度}}";
+    const expanded = expandRandomOneCloze(prompt);
+    expect(expanded).toHaveLength(3);
+    expect(expanded[0]).toBe("调用 {{c1::String\\::new()::构造}} 返回 空串 耗时 $O(1)$");
+    expect(expanded[1]).toBe("调用 String::new() 返回 {{c1::空串::值}} 耗时 $O(1)$");
+    expect(expanded[2]).toBe("调用 String::new() 返回 空串 耗时 {{c1::$O(1)$::复杂度}}");
+    expect(expandRandomOneCloze("仅一个空 {{c1::A}}")).toEqual(["仅一个空 {{c1::A}}"]);
+  });
 });
 
 describe("keyboard shortcut invariants", () => {
@@ -205,5 +239,20 @@ describe("keyboard shortcut invariants", () => {
     registerKeydownHandler(() => calls.push("second"));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "z", bubbles: true }));
     expect(calls).toEqual(["second"]);
+  });
+
+  it("grades formula shorthands with normalization and 3-state feedback", () => {
+    expect(compareFillAnswer("B_baud log_2{M}", "$B_{baud}\\log_2 M$")).toBe("correct");
+    expect(compareFillAnswer("2*B*log2(M)", "$2B\\log_2 M$")).toBe("correct");
+    expect(compareFillAnswer("10^(D/10)", "$10^{D/10}$")).toBe("correct");
+    expect(compareFillAnswer("B log2(1+S/N)", "$B\\log_2(1+S/N)$")).toBe("correct");
+    expect(compareFillAnswer("\\frac{L}{R}", "$L / R$")).toBe("correct");
+    expect(compareFillAnswer("log2(M) * B_baud", "$B_{baud}\\log_2 M$")).toBe("review");
+    expect(compareFillAnswer("(h-1)L/R + M/R", "$M/R+(h-1)L/R$")).toBe("review");
+    expect(compareFillAnswer("振幅和相位", "振幅与相位")).toBe("review");
+    expect(compareFillAnswer("发送时延", "传播时延")).toBe("wrong");
+    expect(compareFillAnswer("100", "$1000$")).toBe("wrong");
+    expect(compareFillAnswer("d_trans", "$d_{prop}$")).toBe("wrong");
+    expect(compareFillAnswer("L/R", "$d / v$")).toBe("wrong");
   });
 });

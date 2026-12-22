@@ -9,10 +9,11 @@ import {
   clearReviewState,
   closeShortcutHelpModal,
   collectClozeTokens,
+  compareFillAnswer,
   escapeHtml,
   extractUmbilical,
   getPortalState,
-  hasDesktopPycmd,
+  hasDesktopPortalAddon,
   htmlToText,
   isDesktopPortalAvailable,
   isEditableTarget,
@@ -151,25 +152,43 @@ function renderChoice(): void {
     : `正确答案：${letters(card.answers) || "未作答"}`;
 }
 
-function renderFill(): void {
-  const tokens = collectClozeTokens(resolvedQuestion.question);
+function renderFillRows(tokens: { answer: string }[]): {
+  rowsHtml: string;
+  hasAnyDraft: boolean;
+  outcome: "self" | "correct" | "wrong";
+} {
   let hasAnyDraft = false;
-  let allMatched = tokens.length > 0;
+  let allCorrect = tokens.length > 0;
+  let hasWrong = false;
   const rows = tokens
     .map((token, index) => {
       const value = fillDraft[String(index + 1)] || "";
       if (trim(value)) {
         hasAnyDraft = true;
       }
-      const matched = trim(value) === trim(token.answer);
-      if (!matched) {
-        allMatched = false;
+      const status = compareFillAnswer(value, token.answer);
+      if (status !== "correct") {
+        allCorrect = false;
       }
-      return `<div class="result-row"><span class="result-index">空${index + 1}</span><span class="result-user ${matched ? "is-correct" : "is-wrong"}">${escapeHtml(value || "未填写")}</span><span class="result-answer">正确答案：${escapeHtml(token.answer)}</span></div>`;
+      if (status === "wrong") {
+        hasWrong = true;
+      }
+      const statusClass =
+        status === "correct" ? "is-correct" : status === "review" ? "is-review" : "is-wrong";
+      const suffix = status === "review" ? "（写法有别，请核对）" : "";
+      const renderedAnswer = normalizeMathHtml(escapeHtml(token.answer));
+      return `<div class="result-row"><span class="result-index">空${index + 1}</span><span class="result-user ${statusClass}">${escapeHtml(value || "未填写")}${suffix}</span><span class="result-answer">正确答案：${renderedAnswer}</span></div>`;
     })
     .join("");
-  reviewOutcome = !hasAnyDraft ? "self" : allMatched ? "correct" : "wrong";
-  byId("back-interaction").innerHTML = `<div class="result-list">${rows}</div>`;
+  const outcome = !hasAnyDraft ? "self" : hasWrong ? "wrong" : allCorrect ? "correct" : "self";
+  return { rowsHtml: rows, hasAnyDraft, outcome };
+}
+
+function renderFill(): void {
+  const tokens = collectClozeTokens(resolvedQuestion.question);
+  const { rowsHtml, outcome } = renderFillRows(tokens);
+  reviewOutcome = outcome;
+  byId("back-interaction").innerHTML = `<div class="result-list">${rowsHtml}</div>`;
   byId("answer-summary").textContent = "填空答案已回显";
 }
 
@@ -196,25 +215,37 @@ function renderOcclusion(): void {
   byId("answer-summary").textContent = "已显示全部遮挡区域";
 }
 
-function renderMindmapNode(node: MindmapNode, depth: number, budget: { count: number }): string {
+function renderMindmapNode(
+  node: MindmapNode,
+  depth: number,
+  budget: { count: number },
+  tokensOut: { answer: string }[],
+): string {
   if (depth > 32 || budget.count >= 1000) {
     return "";
   }
   budget.count += 1;
+  const text = String(node.text || "");
+  collectClozeTokens(text).forEach((token) => tokensOut.push(token));
   const children = Array.isArray(node.children) ? node.children : [];
   const childHtml = children
-    .map((child) => renderMindmapNode(child, depth + 1, budget))
+    .map((child) => renderMindmapNode(child, depth + 1, budget, tokensOut))
     .filter(Boolean)
     .join("");
   const childrenMarkup = childHtml ? `<ul class="mindmap-children">${childHtml}</ul>` : "";
-  return `<li class="mindmap-node"><span class="mindmap-toggle" aria-hidden="true">${childHtml ? "▾" : "•"}</span><div class="mindmap-label">${renderInlineCloze(String(node.text || ""), "back")}</div>${childrenMarkup}</li>`;
+  return `<li class="mindmap-node"><span class="mindmap-toggle" aria-hidden="true">${childHtml ? "▾" : "•"}</span><div class="mindmap-label">${renderInlineCloze(text, "back")}</div>${childrenMarkup}</li>`;
 }
 
 function renderMindmap(): void {
   const tree = Array.isArray(card.extra.mindmap) ? (card.extra.mindmap as MindmapNode[]) : [];
   const budget = { count: 0 };
-  byId("back-interaction").innerHTML = `<ul class="mindmap-root">${tree.map((node) => renderMindmapNode(node, 0, budget)).join("")}</ul>`;
-  byId("answer-summary").textContent = "思维导图已展开";
+  const tokens: { answer: string }[] = [];
+  const treeHtml = `<ul class="mindmap-root">${tree.map((node) => renderMindmapNode(node, 0, budget, tokens)).join("")}</ul>`;
+  const { rowsHtml, hasAnyDraft, outcome } = renderFillRows(tokens);
+  reviewOutcome = outcome;
+  const resultHtml = hasAnyDraft ? `<div class="result-list">${rowsHtml}</div>` : "";
+  byId("back-interaction").innerHTML = `${treeHtml}${resultHtml}`;
+  byId("answer-summary").textContent = hasAnyDraft ? "思维导图填写已核对" : "思维导图已展开";
 }
 
 function renderNotes(): void {
@@ -260,7 +291,7 @@ function renderConfidenceAlert(): void {
     box.innerHTML = "";
     return;
   }
-  const canLogMiss = hasDesktopPycmd();
+  const canLogMiss = hasDesktopPortalAddon();
   if (reviewOutcome === "wrong") {
     box.className = "confidence-alert is-miss";
     box.innerHTML = `<span class="confidence-alert-text">高置信度打脸：自评「稳」但答错了，这类错觉记忆最值得立刻修正。</span>${
@@ -291,6 +322,235 @@ function renderConfidenceAlert(): void {
       });
       logBtn.textContent = "已记盲区";
       logBtn.disabled = true;
+    };
+  }
+}
+
+function formatSourceLocation(source: NonNullable<typeof umbilical.source>): string {
+  if (source.label) {
+    return source.label;
+  }
+  const parts: string[] = [];
+  if (source.file) {
+    const fileLabel = source.section ? `${source.file} § ${source.section}` : source.file;
+    parts.push(fileLabel);
+  }
+  if (source.pdf) {
+    parts.push(source.page ? `${source.pdf} p.${source.page}` : source.pdf);
+  }
+  if (source.session) {
+    parts.push(source.session);
+  }
+  return parts.join(" · ") || "已关联原讲稿";
+}
+
+function renderSourceDrawerBody(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const blocks: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    const trimmed = trim(raw);
+    if (!trimmed) {
+      blocks.push('<div class="source-gap"></div>');
+      continue;
+    }
+    if (/^-{3,}$/.test(trimmed)) {
+      blocks.push('<hr class="source-hr">');
+      continue;
+    }
+    const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      blocks.push(`<div class="source-h">${escapeHtml(heading[2])}</div>`);
+      continue;
+    }
+    const quote = trimmed.match(/^>\s?(.*)$/);
+    if (quote) {
+      blocks.push(`<blockquote class="source-quote">${escapeHtml(quote[1])}</blockquote>`);
+      continue;
+    }
+    const bullet = raw.match(/^(\s*)[-*]\s+(.+)$/);
+    if (bullet) {
+      const indent = bullet[1].length >= 2 ? " is-nested" : "";
+      blocks.push(`<div class="source-li${indent}">• ${escapeHtml(bullet[2])}</div>`);
+      continue;
+    }
+    blocks.push(`<div class="source-p">${escapeHtml(raw)}</div>`);
+  }
+  return normalizeMathHtml(blocks.join(""));
+}
+
+function renderSourcePanel(): void {
+  const panel = document.getElementById("source-panel");
+  if (!panel) {
+    return;
+  }
+  const source = umbilical.source;
+  if (!source) {
+    panel.className = "source-panel hidden";
+    panel.innerHTML = "";
+    return;
+  }
+
+  const desktop = hasDesktopPortalAddon();
+  const canReadDesktop = desktop && Boolean(source.file || source.session);
+  const canToggleDrawer = canReadDesktop || Boolean(source.excerpt);
+  const lapses = portalState?.lapses ?? 0;
+  const lapsedRemind = lapses >= 2;
+  const locationText = formatSourceLocation(source);
+
+  const actions: string[] = [];
+  if (canToggleDrawer) {
+    actions.push(
+      `<button class="portal-btn${lapsedRemind ? " portal-btn-highlight" : ""}" id="source-read-btn" type="button" data-kbd="${SHORTCUTS.back.sourceRead.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.sourceRead}" aria-expanded="false">展开原讲稿</button>`,
+    );
+  }
+  if (desktop && source.file) {
+    actions.push(
+      `<button class="portal-btn" id="source-file-btn" type="button" data-kbd="${SHORTCUTS.back.sourceOpenFile.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.sourceOpenFile}">打开讲稿文件</button>`,
+    );
+  }
+  if (desktop && source.pdf) {
+    const pdfLabel = source.page ? `跳课件 p.${source.page}` : "打开课件 PDF";
+    actions.push(
+      `<button class="portal-btn" id="source-pdf-btn" type="button" data-kbd="${SHORTCUTS.back.sourceOpenPdf.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.sourceOpenPdf}">${pdfLabel}</button>`,
+    );
+  }
+
+  const metaItems: string[] = [];
+  if (source.section) {
+    metaItems.push(`小节：${source.section}`);
+  }
+  if (source.pdf && source.page) {
+    metaItems.push(`课件 p.${source.page}`);
+  } else if (source.pdf) {
+    metaItems.push(source.pdf);
+  }
+  if (desktop && source.session) {
+    metaItems.push(`会话 ${source.session}`);
+  }
+  const badgeHtml = lapsedRemind
+    ? '<span class="portal-badge portal-badge-danger">遗忘建议回看</span>'
+    : "";
+
+  panel.className = `source-panel${lapsedRemind ? " is-lapsed" : ""}`;
+  panel.innerHTML = `
+    <div class="source-head">
+      <div class="source-title-row">
+        <span class="source-title">原讲稿溯源</span>
+        ${badgeHtml}
+      </div>
+      <div class="source-location">${escapeHtml(locationText)}</div>
+      ${metaItems.length ? `<div class="source-meta">${escapeHtml(metaItems.join(" · "))}</div>` : ""}
+    </div>
+    ${actions.length ? `<div class="portal-actions source-actions">${actions.join("")}</div>` : ""}
+    <div id="source-drawer" class="source-drawer hidden">
+      <div id="source-drawer-origin" class="source-drawer-origin hidden"></div>
+      <div id="source-drawer-body" class="source-drawer-body"></div>
+    </div>
+  `;
+
+  const drawerEl = document.getElementById("source-drawer");
+  const drawerOriginEl = document.getElementById("source-drawer-origin");
+  const drawerBodyEl = document.getElementById("source-drawer-body");
+  const readBtn = document.getElementById("source-read-btn");
+  let loadedFromDesktop = false;
+
+  const showDrawerText = (text: string, origin?: string): void => {
+    if (!drawerEl || !drawerBodyEl) {
+      return;
+    }
+    if (drawerOriginEl) {
+      if (origin) {
+        drawerOriginEl.textContent = origin;
+        drawerOriginEl.classList.remove("hidden");
+      } else {
+        drawerOriginEl.textContent = "";
+        drawerOriginEl.classList.add("hidden");
+      }
+    }
+    drawerBodyEl.innerHTML = renderSourceDrawerBody(text);
+    drawerEl.classList.remove("hidden");
+    readBtn?.setAttribute("aria-expanded", "true");
+    queueMathTypeset(["source-drawer-body"]);
+  };
+
+  const portalWindow = window as Window & {
+    __ankiPortalShowSource?: (payload: string | { text?: string; origin?: string }) => void;
+  };
+  portalWindow.__ankiPortalShowSource = (payload) => {
+    loadedFromDesktop = true;
+    if (typeof payload === "string") {
+      showDrawerText(payload);
+      return;
+    }
+    const text = trim(payload?.text || "") || source.excerpt || "（未读取到原讲稿内容）";
+    const origin = trim(payload?.origin || "");
+    showDrawerText(text, origin);
+  };
+
+  if (readBtn) {
+    readBtn.onclick = () => {
+      if (!drawerEl) {
+        return;
+      }
+      const isOpen = !drawerEl.classList.contains("hidden");
+      if (isOpen) {
+        drawerEl.classList.add("hidden");
+        readBtn.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (canReadDesktop) {
+        if (loadedFromDesktop && drawerBodyEl?.innerHTML) {
+          drawerEl.classList.remove("hidden");
+          readBtn.setAttribute("aria-expanded", "true");
+          return;
+        }
+        if (source.excerpt) {
+          showDrawerText(source.excerpt, "原讲稿正文 · 正在核对本地讲稿文件…");
+        } else {
+          showDrawerText("正在读取本地原讲稿…");
+        }
+        sendPortalCommand("read_source", {
+          file: source.file,
+          section: source.section,
+          commit: source.commit,
+          session: source.session,
+          topic_repo: umbilical.topicRepo,
+          excerpt: source.excerpt,
+          card_id: card.id,
+        });
+        window.setTimeout(() => {
+          if (!loadedFromDesktop && drawerOriginEl && source.excerpt) {
+            drawerOriginEl.textContent = "原讲稿正文（重启 Anki 桌面端后将自动联动本地讲稿与课件跳转）";
+          }
+        }, 500);
+        return;
+      }
+      if (source.excerpt) {
+        showDrawerText(source.excerpt, "原讲稿正文（离线可用）");
+      }
+    };
+  }
+
+  const fileBtn = document.getElementById("source-file-btn");
+  if (fileBtn) {
+    fileBtn.onclick = () => {
+      sendPortalCommand("open_source", {
+        file: source.file,
+        section: source.section,
+        topic_repo: umbilical.topicRepo,
+      });
+    };
+  }
+
+  const pdfBtn = document.getElementById("source-pdf-btn");
+  if (pdfBtn) {
+    pdfBtn.onclick = () => {
+      sendPortalCommand("open_pdf", {
+        pdf: source.pdf,
+        page: source.page,
+        topic_repo: umbilical.topicRepo,
+      });
     };
   }
 }
@@ -452,6 +712,9 @@ function renderPortalPanel(): void {
 function bindKeyboardShortcuts(): void {
   const buttonMap: Record<string, string> = {
     [SHORTCUTS.back.confidenceMiss]: "confidence-log-miss",
+    [SHORTCUTS.back.sourceRead]: "source-read-btn",
+    [SHORTCUTS.back.sourceOpenFile]: "source-file-btn",
+    [SHORTCUTS.back.sourceOpenPdf]: "source-pdf-btn",
     [SHORTCUTS.back.portalCheatsheet]: "portal-cheatsheet-btn",
     [SHORTCUTS.back.portalTask]: "portal-task-btn",
     [SHORTCUTS.back.portalUnderstand]: "portal-understand-btn",
@@ -515,6 +778,7 @@ function main(): void {
   renderInteraction();
   renderConfidenceAlert();
   renderNotes();
+  renderSourcePanel();
   renderPortalPanel();
   mountAudio(byId("audio-panel"), card.audio);
   bindKeyboardShortcuts();

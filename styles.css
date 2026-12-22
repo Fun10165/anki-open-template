@@ -376,12 +376,14 @@
   font-weight: 600;
 }
 
-.option-card.is-missed {
+.option-card.is-missed,
+.result-user.is-review {
   border-color: var(--warn);
   background: var(--warn-soft);
 }
 
-.option-card.is-missed .option-result {
+.option-card.is-missed .option-result,
+.result-user.is-review {
   color: var(--warn);
   font-weight: 600;
 }
@@ -414,6 +416,14 @@
   color: var(--text-soft);
   font-size: 13px;
   font-weight: 700;
+}
+
+.result-index {
+  width: auto;
+  min-width: 36px;
+  padding: 0 9px;
+  border-radius: 999px;
+  white-space: nowrap;
 }
 
 .option-card.selected-option .option-index {
@@ -485,6 +495,17 @@
   font-weight: 700;
 }
 
+.card.nightMode .inline-answer,
+.nightMode .inline-answer,
+.card.night-mode .inline-answer,
+.night-mode .inline-answer,
+.card.night_mode .inline-answer,
+.night_mode .inline-answer {
+  background: rgba(255, 209, 102, 0.16);
+  border-color: rgba(255, 209, 102, 0.45);
+  color: #ffd166;
+}
+
 .fill-slot {
   display: inline-flex;
   margin: 0 4px;
@@ -517,6 +538,21 @@
   border-radius: 999px;
   padding: 0 12px;
   background: rgba(255, 255, 255, 0.86);
+}
+
+.card.nightMode .fill-slot-mask,
+.nightMode .fill-slot-mask,
+.card.night-mode .fill-slot-mask,
+.night-mode .fill-slot-mask,
+.card.night_mode .fill-slot-mask,
+.night_mode .fill-slot-mask,
+.card.nightMode .notes-content[contenteditable="true"],
+.nightMode .notes-content[contenteditable="true"],
+.card.night-mode .notes-content[contenteditable="true"],
+.night-mode .notes-content[contenteditable="true"],
+.card.night_mode .notes-content[contenteditable="true"],
+.night_mode .notes-content[contenteditable="true"] {
+  background: var(--surface-strong);
 }
 
 .notes-panel {
@@ -666,24 +702,29 @@
 
 .occlusion-mask {
   position: absolute;
+  box-sizing: border-box;
+  padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.78);
-  background: rgba(196, 100, 50, 0.9);
+  border: 1.5px solid #ffffff;
+  background: #c46432;
   color: #fff;
   cursor: pointer;
 }
 
 .occlusion-mask.is-revealed {
-  background: rgba(255, 255, 255, 0.22);
-  border-color: rgba(196, 100, 50, 0.92);
+  background: transparent;
+  border: 2px solid #c46432;
   color: transparent;
 }
 
 .occlusion-mask.is-answer {
-  background: rgba(196, 100, 50, 0.82);
+  background: transparent;
+  border: 2px dashed rgba(196, 100, 50, 0.72);
+  color: transparent;
+  pointer-events: none;
 }
 
 .mindmap-root {
@@ -1003,6 +1044,121 @@ select:focus-visible,
   padding: 2px 8px;
   font-size: 11px;
   font-weight: 700;
+}
+
+.source-panel {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-alt);
+}
+
+.source-panel.is-lapsed {
+  border-color: var(--bad);
+}
+
+.source-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.source-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.source-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-soft);
+}
+
+.source-location {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.source-meta {
+  font-size: 12px;
+  color: var(--text-soft);
+  word-break: break-word;
+}
+
+.source-actions {
+  margin-top: 10px;
+}
+
+.source-drawer {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.source-drawer-origin {
+  font-size: 12px;
+  color: var(--text-soft);
+  padding-bottom: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.source-drawer-body {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.source-h {
+  font-weight: 700;
+  color: var(--text);
+  margin: 8px 0 4px;
+}
+
+.source-h:first-child {
+  margin-top: 0;
+}
+
+.source-p {
+  margin: 2px 0;
+}
+
+.source-li {
+  margin: 3px 0;
+  padding-left: 4px;
+}
+
+.source-li.is-nested {
+  padding-left: 18px;
+}
+
+.source-quote {
+  margin: 4px 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--line-strong);
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+.source-hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 8px 0;
+}
+
+.source-gap {
+  height: 6px;
 }
 
 .portal-badge-good {

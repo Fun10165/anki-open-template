@@ -68,6 +68,17 @@ export interface PortalCardState {
   noteId?: number;
 }
 
+export interface CardSourceBacklink {
+  label: string;
+  file: string;
+  section: string;
+  commit: string;
+  pdf: string;
+  page?: number;
+  session: string;
+  excerpt: string;
+}
+
 export interface CardUmbilical {
   topicRepo: string;
   commit: string;
@@ -75,7 +86,9 @@ export interface CardUmbilical {
   mnLink: string;
   role: "salience" | "pain_point" | "";
   variants: string[];
+  clozeMode: "all" | "random_one";
   disableScaffold: boolean;
+  source: CardSourceBacklink | null;
 }
 
 export interface ResolvedQuestion {
@@ -91,6 +104,7 @@ interface PortalWindow extends Window {
   __ankiPortalEnabled?: boolean;
   __ankiPortalState?: PortalCardState;
   __ankiPortalShowCheatsheet?: (text: string) => void;
+  __ankiPortalShowSource?: (payload: string | { text?: string; origin?: string }) => void;
   __ankiOpenTemplateKeydown?: (event: KeyboardEvent) => void;
 }
 
@@ -119,6 +133,9 @@ export const SHORTCUTS = {
   },
   back: {
     confidenceMiss: "x",
+    sourceRead: "k",
+    sourceOpenFile: "f",
+    sourceOpenPdf: "j",
     portalCheatsheet: "g",
     portalTask: "p",
     portalUnderstand: "w",
@@ -178,7 +195,8 @@ function cloneHtmlWithResolvedImages(element: HTMLElement): string {
     if (!cloneImage || !originalImage) {
       continue;
     }
-    cloneImage.setAttribute("src", originalImage.src || originalImage.getAttribute("src") || "");
+    const rawSrc = trim(originalImage.getAttribute("src") || "");
+    cloneImage.setAttribute("src", rawSrc || originalImage.src || "");
   }
   return clone.innerHTML || "";
 }
@@ -390,15 +408,84 @@ export function extractUmbilical(extra: Record<string, unknown>): CardUmbilical 
       .map((item) => trim(item))
       .filter(Boolean)
     : [];
+  const commit = typeof extra.commit === "string" ? trim(extra.commit) : "";
+  let source: CardSourceBacklink | null = null;
+  if (extra.source && typeof extra.source === "object" && !Array.isArray(extra.source)) {
+    const rawSource = extra.source as Record<string, unknown>;
+    const rawPage = typeof rawSource.page === "number"
+      ? rawSource.page
+      : typeof rawSource.page === "string" && /^\d+$/.test(trim(rawSource.page))
+        ? Number.parseInt(trim(rawSource.page), 10)
+        : Number.NaN;
+    const candidate: CardSourceBacklink = {
+      label: typeof rawSource.label === "string" ? trim(rawSource.label) : "",
+      file: typeof rawSource.file === "string" ? trim(rawSource.file) : "",
+      section: typeof rawSource.section === "string" ? trim(rawSource.section) : "",
+      commit: typeof rawSource.commit === "string" ? trim(rawSource.commit) : commit,
+      pdf: typeof rawSource.pdf === "string" ? trim(rawSource.pdf) : "",
+      page: Number.isInteger(rawPage) && rawPage > 0 ? rawPage : undefined,
+      session: typeof rawSource.session === "string" ? trim(rawSource.session) : "",
+      excerpt: typeof rawSource.excerpt === "string" ? trim(rawSource.excerpt) : "",
+    };
+    if (
+      candidate.label
+      || candidate.file
+      || candidate.section
+      || candidate.pdf
+      || candidate.session
+      || candidate.excerpt
+    ) {
+      source = candidate;
+    }
+  }
+  const rawClozeMode = typeof extra.cloze_mode === "string" ? trim(extra.cloze_mode).toLowerCase() : "";
+  const clozeMode: CardUmbilical["clozeMode"] = rawClozeMode === "random_one" ? "random_one" : "all";
   return {
     topicRepo: typeof extra.topic_repo === "string" ? trim(extra.topic_repo) : "",
-    commit: typeof extra.commit === "string" ? trim(extra.commit) : "",
+    commit,
     subskill: typeof extra.subskill === "string" ? trim(extra.subskill) : "",
     mnLink: typeof extra.mn_link === "string" ? trim(extra.mn_link) : "",
     role,
     variants,
+    clozeMode,
     disableScaffold: extra.disable_scaffold === true,
+    source,
   };
+}
+
+export function expandRandomOneCloze(question: string): string[] {
+  const spans: Array<{ start: number; end: number; content: string; rawAnswer: string }> = [];
+  let cursor = 0;
+  while (cursor < question.length) {
+    const start = question.indexOf(CLOZE_START, cursor);
+    if (start === -1) {
+      break;
+    }
+    const firstSep = question.indexOf("::", start);
+    const end = question.indexOf(CLOZE_END, firstSep + 2);
+    if (firstSep === -1 || end === -1) {
+      break;
+    }
+    const content = question.substring(firstSep + 2, end);
+    const sep = findClozeSeparator(content);
+    const rawAnswer = (sep === -1 ? content : content.substring(0, sep)).replace(/\\::/g, "::");
+    spans.push({ start, end: end + 2, content, rawAnswer });
+    cursor = end + 2;
+  }
+  if (spans.length < 2) {
+    return [question];
+  }
+  return spans.map((_, keepIndex) => {
+    let out = "";
+    let last = 0;
+    spans.forEach((span, idx) => {
+      out += question.substring(last, span.start);
+      out += idx === keepIndex ? `${CLOZE_START}1::${span.content}${CLOZE_END}` : span.rawAnswer;
+      last = span.end;
+    });
+    out += question.substring(last);
+    return out;
+  });
 }
 
 export function resolveQuestionVariant(
@@ -407,10 +494,24 @@ export function resolveQuestionVariant(
   mode: "front" | "back",
 ): ResolvedQuestion {
   const umbilical = extractUmbilical(card.extra);
-  if (card.kind === "fill" || umbilical.variants.length === 0) {
+  let pool: string[];
+  if (card.kind === "fill") {
+    const validVariants = umbilical.variants.filter((item) => collectClozeTokens(item).length > 0);
+    const basePool = [card.question, ...validVariants];
+    if (umbilical.clozeMode === "random_one") {
+      pool = [];
+      basePool.forEach((item) => {
+        expandRandomOneCloze(item).forEach((expanded) => pool.push(expanded));
+      });
+    } else {
+      pool = basePool;
+    }
+  } else {
+    pool = [card.question, ...umbilical.variants];
+  }
+  if (pool.length <= 1) {
     return { question: card.question, variantIndex: 0, variantTotal: 1 };
   }
-  const pool = [card.question, ...umbilical.variants];
   const storedRaw = loadSessionState(STORAGE_KEYS.variantPrefix, stateKey, "");
   const storedIndex = storedRaw ? Number.parseInt(storedRaw, 10) : Number.NaN;
   if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < pool.length) {
@@ -443,12 +544,16 @@ export function hasDesktopPycmd(): boolean {
   return typeof portalWindow.pycmd === "function";
 }
 
-export function isDesktopPortalAvailable(umbilical: CardUmbilical): boolean {
+export function hasDesktopPortalAddon(): boolean {
   if (!hasDesktopPycmd()) {
     return false;
   }
   const portalWindow = window as PortalWindow;
-  return Boolean(portalWindow.__ankiPortalEnabled || umbilical.topicRepo || umbilical.mnLink);
+  return Boolean(portalWindow.__ankiPortalEnabled);
+}
+
+export function isDesktopPortalAvailable(_umbilical: CardUmbilical): boolean {
+  return hasDesktopPortalAddon();
 }
 
 export function sendPortalCommand(action: string, payload: Record<string, unknown>): boolean {
@@ -557,6 +662,9 @@ export function toggleShortcutHelpModal(side: "front" | "back"): void {
   ];
   const backRows: ShortcutHelpRow[] = [
     { keys: [SHORTCUTS.back.confidenceMiss.toUpperCase()], label: "高置信度打脸：记入盲区日志" },
+    { keys: [SHORTCUTS.back.sourceRead.toUpperCase()], label: "展开 / 收起原讲稿溯源" },
+    { keys: [SHORTCUTS.back.sourceOpenFile.toUpperCase()], label: "打开本地原讲稿文件" },
+    { keys: [SHORTCUTS.back.sourceOpenPdf.toUpperCase()], label: "跳转课件 PDF 原页" },
     { keys: [SHORTCUTS.back.portalCheatsheet.toUpperCase()], label: "看20行骨架" },
     { keys: [SHORTCUTS.back.portalTask.toUpperCase()], label: "实操 / 深挖" },
     { keys: [SHORTCUTS.back.portalUnderstand.toUpperCase()], label: "无压重讲" },
@@ -707,6 +815,20 @@ function sanitizeRichHtml(html: string): string {
     TD: { colspan: true, rowspan: true },
     TH: { colspan: true, rowspan: true, scope: true },
   };
+  const getDocumentScheme = (): string => {
+    const candidates = [
+      typeof document !== "undefined" ? String(document.baseURI || "") : "",
+      typeof window !== "undefined" && window.location ? String(window.location.protocol || "") : "",
+    ];
+    for (let index = 0; index < candidates.length; index += 1) {
+      const match = candidates[index].toLowerCase().match(/^([a-z][a-z0-9+.-]*):/);
+      if (match && match[1] && match[1] !== "javascript" && match[1] !== "vbscript" && match[1] !== "data") {
+        return match[1];
+      }
+    }
+    return "";
+  };
+  const documentScheme = getDocumentScheme();
   const hasSafeUrl = (value: string, image: boolean): boolean => {
     const normalized = value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
     const scheme = normalized.match(/^([a-z][a-z0-9+.-]*):/);
@@ -717,8 +839,23 @@ function sanitizeRichHtml(html: string): string {
       return /^data:image\/(?:gif|jpeg|png|webp);base64,/.test(normalized);
     }
     const allowedSchemes: Record<string, true> = image
-      ? { anki: true, blob: true, file: true, http: true, https: true }
+      ? {
+        anki: true,
+        "anki-media": true,
+        ankimobile: true,
+        app: true,
+        applewebdata: true,
+        blob: true,
+        capacitor: true,
+        file: true,
+        http: true,
+        https: true,
+        local: true,
+      }
       : { http: true, https: true, mailto: true };
+    if (image && documentScheme && scheme[1] === documentScheme) {
+      return true;
+    }
     return Boolean(allowedSchemes[scheme[1]]);
   };
   const sanitize = (element: Element): void => {
@@ -921,8 +1058,7 @@ export function queueMathTypeset(ids: string[]): void {
   }
 }
 
-function parseClozeContent(content: string): ClozeToken {
-  let separator = -1;
+function findClozeSeparator(content: string): number {
   for (let index = 0; index < content.length - 1; index += 1) {
     if (content[index] !== ":" || content[index + 1] !== ":") {
       continue;
@@ -932,10 +1068,14 @@ function parseClozeContent(content: string): ClozeToken {
       precedingBackslashes += 1;
     }
     if (precedingBackslashes % 2 === 0) {
-      separator = index;
-      break;
+      return index;
     }
   }
+  return -1;
+}
+
+function parseClozeContent(content: string): ClozeToken {
+  const separator = findClozeSeparator(content);
   const decode = (value: string): string => htmlToText(value.replace(/\\::/g, "::"));
   return {
     answer: decode(separator === -1 ? content : content.substring(0, separator)),
@@ -968,11 +1108,11 @@ export function renderCloze(
   mode: "front" | "back",
   fillMode?: Settings["fillMode"],
   draft?: Record<string, string>,
+  counter: { order: number } = { order: 0 },
 ): string {
   question = sanitizeRichHtml(question);
   let html = "";
   let cursor = 0;
-  let order = 0;
   while (cursor < question.length) {
     const start = question.indexOf(CLOZE_START, cursor);
     if (start === -1) {
@@ -988,7 +1128,8 @@ export function renderCloze(
     html += question.substring(cursor, start);
     const content = question.substring(firstSep + 2, end);
     const { answer, hint } = parseClozeContent(content);
-    order += 1;
+    counter.order += 1;
+    const order = counter.order;
     if (mode === "back") {
       html += `<span class="inline-answer">${escapeHtml(answer)}</span>`;
     } else if (fillMode) {
@@ -1003,8 +1144,81 @@ export function renderCloze(
   return normalizeMathInSafeHtml(html);
 }
 
-export function renderInlineCloze(question: string, mode: "front" | "back"): string {
-  return renderCloze(escapeHtml(question), mode);
+export type FillMatchStatus = "correct" | "review" | "wrong";
+
+function normalizeFormulaForCompare(raw: string): string {
+  let text = trim(raw);
+  text = text.replace(/\\\(|\\\)|\\\[|\\\]|\$\$/g, "").replace(/\$/g, "");
+  text = text.replace(/\\(?:text|mathrm|operatorname|mathbf)\s*\{([^{}]*)\}/g, "$1");
+  text = text.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, "($1)/($2)");
+  text = text.replace(/\\log_\{?2\}?/g, "log2").replace(/log_\{?2\}?/g, "log2");
+  text = text.replace(/\\log_\{?10\}?/g, "log10").replace(/log_\{?10\}?/g, "log10");
+  text = text.replace(/\\(?:le|leq)\b|≤/g, "<=").replace(/\\(?:ge|geq)\b|≥/g, ">=");
+  text = text.replace(/\\approx\b|≈/g, "~");
+  text = text.replace(/\\(?:cdot|times)\b|[×·*]/g, "");
+  text = text.replace(/\\(?:dots|cdots|ldots)\b/g, "...");
+  text = text.replace(/\\([a-zA-Z]+)/g, "$1");
+  text = text.replace(/\\[ ,;]/g, "").replace(/\s+/g, "");
+  text = text.replace(/[{}]/g, "");
+  // Relax outer parentheses on exponent/log arguments and single-token numerator/denominator
+  text = text.replace(/\^\(([^()]+)\)/g, "^$1");
+  text = text.replace(/(log(?:2|10)?)\(([A-Za-z0-9_]+)\)/g, "$1$2");
+  text = text.replace(/\(([A-Za-z0-9_]+)\)/g, "$1");
+  return text;
+}
+
+function multisetDice(a: string, b: string): number {
+  if (!a || !b) {
+    return 0;
+  }
+  const counts = new Map<string, number>();
+  for (const ch of a) {
+    counts.set(ch, (counts.get(ch) || 0) + 1);
+  }
+  let overlap = 0;
+  for (const ch of b) {
+    const left = counts.get(ch) || 0;
+    if (left > 0) {
+      overlap += 1;
+      counts.set(ch, left - 1);
+    }
+  }
+  return (2 * overlap) / (a.length + b.length);
+}
+
+export function compareFillAnswer(userRaw: string, expectedRaw: string): FillMatchStatus {
+  const userTrim = trim(userRaw);
+  const expectedTrim = trim(expectedRaw);
+  if (!userTrim) {
+    return "wrong";
+  }
+  if (userTrim === expectedTrim) {
+    return "correct";
+  }
+  const normUser = normalizeFormulaForCompare(userTrim);
+  const normExpected = normalizeFormulaForCompare(expectedTrim);
+  if (normUser && normUser === normExpected) {
+    return "correct";
+  }
+  // Strict red on pure numbers or tiny atomic symbols (e.g. 100 vs 1000, L/R vs d/v)
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(normExpected) || normExpected.length <= 3) {
+    return "wrong";
+  }
+  // Soft amber only when substantial symbol/character overlap indicates alternate ordering or wording
+  if (multisetDice(normUser, normExpected) >= 0.65) {
+    return "review";
+  }
+  return "wrong";
+}
+
+export function renderInlineCloze(
+  question: string,
+  mode: "front" | "back",
+  fillMode?: Settings["fillMode"],
+  draft?: Record<string, string>,
+  counter?: { order: number },
+): string {
+  return renderCloze(escapeHtml(question), mode, fillMode, draft, counter);
 }
 
 export function revealAnswer(): void {

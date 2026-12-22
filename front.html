@@ -172,6 +172,9 @@
     },
     back: {
       confidenceMiss: "x",
+      sourceRead: "k",
+      sourceOpenFile: "f",
+      sourceOpenPdf: "j",
       portalCheatsheet: "g",
       portalTask: "p",
       portalUnderstand: "w",
@@ -224,7 +227,8 @@
       if (!cloneImage || !originalImage) {
         continue;
       }
-      cloneImage.setAttribute("src", originalImage.src || originalImage.getAttribute("src") || "");
+      const rawSrc = trim(originalImage.getAttribute("src") || "");
+      cloneImage.setAttribute("src", rawSrc || originalImage.src || "");
     }
     return clone.innerHTML || "";
   }
@@ -388,22 +392,93 @@
     const rawRole = typeof extra.role === "string" ? trim(extra.role).toLowerCase() : "";
     const role = rawRole === "salience" || rawRole === "pain_point" ? rawRole : "";
     const variants = Array.isArray(extra.variants) ? extra.variants.filter((item) => typeof item === "string").map((item) => trim(item)).filter(Boolean) : [];
+    const commit = typeof extra.commit === "string" ? trim(extra.commit) : "";
+    let source = null;
+    if (extra.source && typeof extra.source === "object" && !Array.isArray(extra.source)) {
+      const rawSource = extra.source;
+      const rawPage = typeof rawSource.page === "number" ? rawSource.page : typeof rawSource.page === "string" && /^\d+$/.test(trim(rawSource.page)) ? Number.parseInt(trim(rawSource.page), 10) : Number.NaN;
+      const candidate = {
+        label: typeof rawSource.label === "string" ? trim(rawSource.label) : "",
+        file: typeof rawSource.file === "string" ? trim(rawSource.file) : "",
+        section: typeof rawSource.section === "string" ? trim(rawSource.section) : "",
+        commit: typeof rawSource.commit === "string" ? trim(rawSource.commit) : commit,
+        pdf: typeof rawSource.pdf === "string" ? trim(rawSource.pdf) : "",
+        page: Number.isInteger(rawPage) && rawPage > 0 ? rawPage : void 0,
+        session: typeof rawSource.session === "string" ? trim(rawSource.session) : "",
+        excerpt: typeof rawSource.excerpt === "string" ? trim(rawSource.excerpt) : ""
+      };
+      if (candidate.label || candidate.file || candidate.section || candidate.pdf || candidate.session || candidate.excerpt) {
+        source = candidate;
+      }
+    }
+    const rawClozeMode = typeof extra.cloze_mode === "string" ? trim(extra.cloze_mode).toLowerCase() : "";
+    const clozeMode = rawClozeMode === "random_one" ? "random_one" : "all";
     return {
       topicRepo: typeof extra.topic_repo === "string" ? trim(extra.topic_repo) : "",
-      commit: typeof extra.commit === "string" ? trim(extra.commit) : "",
+      commit,
       subskill: typeof extra.subskill === "string" ? trim(extra.subskill) : "",
       mnLink: typeof extra.mn_link === "string" ? trim(extra.mn_link) : "",
       role,
       variants,
-      disableScaffold: extra.disable_scaffold === true
+      clozeMode,
+      disableScaffold: extra.disable_scaffold === true,
+      source
     };
+  }
+  function expandRandomOneCloze(question) {
+    const spans = [];
+    let cursor = 0;
+    while (cursor < question.length) {
+      const start = question.indexOf(CLOZE_START, cursor);
+      if (start === -1) {
+        break;
+      }
+      const firstSep = question.indexOf("::", start);
+      const end = question.indexOf(CLOZE_END, firstSep + 2);
+      if (firstSep === -1 || end === -1) {
+        break;
+      }
+      const content = question.substring(firstSep + 2, end);
+      const sep = findClozeSeparator(content);
+      const rawAnswer = (sep === -1 ? content : content.substring(0, sep)).replace(/\\::/g, "::");
+      spans.push({ start, end: end + 2, content, rawAnswer });
+      cursor = end + 2;
+    }
+    if (spans.length < 2) {
+      return [question];
+    }
+    return spans.map((_, keepIndex) => {
+      let out = "";
+      let last = 0;
+      spans.forEach((span, idx) => {
+        out += question.substring(last, span.start);
+        out += idx === keepIndex ? `${CLOZE_START}1::${span.content}${CLOZE_END}` : span.rawAnswer;
+        last = span.end;
+      });
+      out += question.substring(last);
+      return out;
+    });
   }
   function resolveQuestionVariant(card2, stateKey2, mode) {
     const umbilical2 = extractUmbilical(card2.extra);
-    if (card2.kind === "fill" || umbilical2.variants.length === 0) {
+    let pool;
+    if (card2.kind === "fill") {
+      const validVariants = umbilical2.variants.filter((item) => collectClozeTokens(item).length > 0);
+      const basePool = [card2.question, ...validVariants];
+      if (umbilical2.clozeMode === "random_one") {
+        pool = [];
+        basePool.forEach((item) => {
+          expandRandomOneCloze(item).forEach((expanded) => pool.push(expanded));
+        });
+      } else {
+        pool = basePool;
+      }
+    } else {
+      pool = [card2.question, ...umbilical2.variants];
+    }
+    if (pool.length <= 1) {
       return { question: card2.question, variantIndex: 0, variantTotal: 1 };
     }
-    const pool = [card2.question, ...umbilical2.variants];
     const storedRaw = loadSessionState(STORAGE_KEYS.variantPrefix, stateKey2, "");
     const storedIndex = storedRaw ? Number.parseInt(storedRaw, 10) : Number.NaN;
     if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < pool.length) {
@@ -511,6 +586,9 @@
     ];
     const backRows = [
       { keys: [SHORTCUTS.back.confidenceMiss.toUpperCase()], label: "高置信度打脸：记入盲区日志" },
+      { keys: [SHORTCUTS.back.sourceRead.toUpperCase()], label: "展开 / 收起原讲稿溯源" },
+      { keys: [SHORTCUTS.back.sourceOpenFile.toUpperCase()], label: "打开本地原讲稿文件" },
+      { keys: [SHORTCUTS.back.sourceOpenPdf.toUpperCase()], label: "跳转课件 PDF 原页" },
       { keys: [SHORTCUTS.back.portalCheatsheet.toUpperCase()], label: "看20行骨架" },
       { keys: [SHORTCUTS.back.portalTask.toUpperCase()], label: "实操 / 深挖" },
       { keys: [SHORTCUTS.back.portalUnderstand.toUpperCase()], label: "无压重讲" },
@@ -646,6 +724,20 @@
       TD: { colspan: true, rowspan: true },
       TH: { colspan: true, rowspan: true, scope: true }
     };
+    const getDocumentScheme = () => {
+      const candidates = [
+        typeof document !== "undefined" ? String(document.baseURI || "") : "",
+        typeof window !== "undefined" && window.location ? String(window.location.protocol || "") : ""
+      ];
+      for (let index = 0; index < candidates.length; index += 1) {
+        const match = candidates[index].toLowerCase().match(/^([a-z][a-z0-9+.-]*):/);
+        if (match && match[1] && match[1] !== "javascript" && match[1] !== "vbscript" && match[1] !== "data") {
+          return match[1];
+        }
+      }
+      return "";
+    };
+    const documentScheme = getDocumentScheme();
     const hasSafeUrl = (value, image) => {
       const normalized = value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
       const scheme = normalized.match(/^([a-z][a-z0-9+.-]*):/);
@@ -655,7 +747,22 @@
       if (image && normalized.startsWith("data:image/")) {
         return /^data:image\/(?:gif|jpeg|png|webp);base64,/.test(normalized);
       }
-      const allowedSchemes = image ? { anki: true, blob: true, file: true, http: true, https: true } : { http: true, https: true, mailto: true };
+      const allowedSchemes = image ? {
+        anki: true,
+        "anki-media": true,
+        ankimobile: true,
+        app: true,
+        applewebdata: true,
+        blob: true,
+        capacitor: true,
+        file: true,
+        http: true,
+        https: true,
+        local: true
+      } : { http: true, https: true, mailto: true };
+      if (image && documentScheme && scheme[1] === documentScheme) {
+        return true;
+      }
       return Boolean(allowedSchemes[scheme[1]]);
     };
     const sanitize = (element) => {
@@ -831,8 +938,7 @@
     } catch (e) {
     }
   }
-  function parseClozeContent(content) {
-    let separator = -1;
+  function findClozeSeparator(content) {
     for (let index = 0; index < content.length - 1; index += 1) {
       if (content[index] !== ":" || content[index + 1] !== ":") {
         continue;
@@ -842,21 +948,42 @@
         precedingBackslashes += 1;
       }
       if (precedingBackslashes % 2 === 0) {
-        separator = index;
-        break;
+        return index;
       }
     }
+    return -1;
+  }
+  function parseClozeContent(content) {
+    const separator = findClozeSeparator(content);
     const decode = (value) => htmlToText(value.replace(/\\::/g, "::"));
     return {
       answer: decode(separator === -1 ? content : content.substring(0, separator)),
       hint: decode(separator === -1 ? "" : content.substring(separator + 2))
     };
   }
-  function renderCloze(question, mode, fillMode, draft) {
+  function collectClozeTokens(question) {
+    const tokens = [];
+    let cursor = 0;
+    while (cursor < question.length) {
+      const start = question.indexOf(CLOZE_START, cursor);
+      if (start === -1) {
+        break;
+      }
+      const firstSep = question.indexOf("::", start);
+      const end = question.indexOf(CLOZE_END, firstSep + 2);
+      if (firstSep === -1 || end === -1) {
+        break;
+      }
+      const content = question.substring(firstSep + 2, end);
+      tokens.push(parseClozeContent(content));
+      cursor = end + 2;
+    }
+    return tokens;
+  }
+  function renderCloze(question, mode, fillMode, draft, counter = { order: 0 }) {
     question = sanitizeRichHtml(question);
     let html = "";
     let cursor = 0;
-    let order = 0;
     while (cursor < question.length) {
       const start = question.indexOf(CLOZE_START, cursor);
       if (start === -1) {
@@ -872,7 +999,8 @@
       html += question.substring(cursor, start);
       const content = question.substring(firstSep + 2, end);
       const { answer, hint } = parseClozeContent(content);
-      order += 1;
+      counter.order += 1;
+      const order = counter.order;
       if (mode === "back") {
         html += `<span class="inline-answer">${escapeHtml(answer)}</span>`;
       } else if (fillMode) {
@@ -886,8 +1014,8 @@
     }
     return normalizeMathInSafeHtml(html);
   }
-  function renderInlineCloze(question, mode) {
-    return renderCloze(escapeHtml(question), mode);
+  function renderInlineCloze(question, mode, fillMode, draft, counter) {
+    return renderCloze(escapeHtml(question), mode, fillMode, draft, counter);
   }
   function revealAnswer() {
     const globalWindow = window;
@@ -1212,16 +1340,17 @@
     byId("front-controls").innerHTML = `<button class="ghost-button" type="button" id="mask-next" data-kbd="${SHORTCUTS.front.maskNext.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.maskNext}">显示下一个挖空</button><button class="ghost-button" type="button" id="mask-toggle" data-kbd="${SHORTCUTS.front.maskToggle.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.maskToggle}">切换全部遮挡</button>`;
     bindOcclusionButtons(masks);
   }
-  function renderMindmapNode(node, depth, budget) {
+  function renderMindmapNode(node, depth, budget, clozeCounter) {
     if (depth > 32 || budget.count >= 1e3) {
       return "";
     }
     budget.count += 1;
+    const labelHtml = renderInlineCloze(String(node.text || ""), "front", settings.fillMode, state.fillDraft, clozeCounter);
     const children = Array.isArray(node.children) ? node.children : [];
-    const childHtml = children.map((child) => renderMindmapNode(child, depth + 1, budget)).filter(Boolean).join("");
+    const childHtml = children.map((child) => renderMindmapNode(child, depth + 1, budget, clozeCounter)).filter(Boolean).join("");
     const toggle = childHtml ? '<button class="mindmap-toggle" type="button" aria-expanded="true" aria-label="折叠子节点">▾</button>' : '<span class="mindmap-toggle" aria-hidden="true">•</span>';
     const childrenMarkup = childHtml ? `<ul class="mindmap-children">${childHtml}</ul>` : "";
-    return `<li class="mindmap-node">${toggle}<div class="mindmap-label">${renderInlineCloze(String(node.text || ""), "front")}</div>${childrenMarkup}</li>`;
+    return `<li class="mindmap-node">${toggle}<div class="mindmap-label">${labelHtml}</div>${childrenMarkup}</li>`;
   }
   function bindMindmapButtons() {
     document.querySelectorAll(".mindmap-toggle").forEach((button) => {
@@ -1239,9 +1368,26 @@
   function renderMindmap() {
     const tree = Array.isArray(card.extra.mindmap) ? card.extra.mindmap : [];
     const budget = { count: 0 };
-    byId("front-interaction").innerHTML = `<ul class="mindmap-root">${tree.map((node) => renderMindmapNode(node, 0, budget)).join("")}</ul>`;
-    byId("front-controls").innerHTML = "";
+    const clozeCounter = { order: 0 };
+    byId("front-interaction").innerHTML = `<ul class="mindmap-root">${tree.map((node) => renderMindmapNode(node, 0, budget, clozeCounter)).join("")}</ul>`;
+    if (clozeCounter.order > 0) {
+      byId("front-controls").innerHTML = `<button class="ghost-button" type="button" id="fill-submit" data-kbd="${SHORTCUTS.front.fillSubmit.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.fillSubmit}">检查填写</button><button class="ghost-button" type="button" id="fill-clear" data-kbd="${SHORTCUTS.front.fillClear.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.front.fillClear}">清空输入</button>`;
+      byId("fill-submit").onclick = () => {
+        persistFillDraft();
+        if (settings.autoFlip) {
+          revealAnswer();
+        }
+      };
+      byId("fill-clear").onclick = () => {
+        state.fillDraft = {};
+        saveSessionState(STORAGE_KEYS.fillPrefix, stateKey, "{}");
+        renderMindmap();
+      };
+    } else {
+      byId("front-controls").innerHTML = "";
+    }
     bindMindmapButtons();
+    bindFillInputs();
   }
   function renderNotes() {
     const notes = byId("front-notes");
@@ -1478,7 +1624,7 @@
         }
         return;
       }
-      if (card.kind === "fill") {
+      if (card.kind === "fill" || card.kind === "mindmap") {
         if (key === SHORTCUTS.front.fillFocus) {
           if (focusFirstEmptyFillInput()) {
             event.preventDefault();
