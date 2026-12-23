@@ -553,6 +553,7 @@ describe("generated template field contract", () => {
     });
     const bWin = backDom.window;
     const bDoc = bWin.document;
+    backSent.length = 0; // ignore initial mount read_attempts request
     bDoc.dispatchEvent(new bWin.KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true }));
     expect(bDoc.getElementById("shortcut-help-modal")?.classList.contains("hidden")).toBe(false);
     bDoc.dispatchEvent(new bWin.KeyboardEvent("keydown", { key: "g", bubbles: true, cancelable: true }));
@@ -637,5 +638,162 @@ describe("generated template field contract", () => {
     expect(dDoc.getElementById("source-drawer-origin")?.textContent).toContain("lecture.md § 基带编码");
     expect(dDoc.getElementById("source-drawer-body")?.textContent).toContain("完整讲稿段落");
     deskDom.window.close();
+  });
+
+  it("logs desktop fill attempts silently and appends mistake notes to card notes", () => {
+    const fillFields: Partial<TemplateFieldValues> = {
+      id: "F-ATT-1",
+      type: "fill",
+      question: "第 4 次 ACK 丢失后对方重传 {{c1::FIN}}",
+      answer: "FIN",
+      notes: "原解析",
+    };
+
+    // Front: user types wrong answer "报文"
+    const front = renderTemplate("front", fillFields);
+    const input = front.window.document.querySelector<HTMLInputElement>("input.fill-input");
+    expect(input).not.toBeNull();
+    if (input) {
+      input.value = "报文";
+      input.dispatchEvent(new front.window.Event("input", { bubbles: true }));
+    }
+    const saved: Array<[string, string]> = [];
+    for (let i = 0; i < front.window.sessionStorage.length; i += 1) {
+      const k = front.window.sessionStorage.key(i);
+      if (k) {
+        saved.push([k, front.window.sessionStorage.getItem(k) || ""]);
+      }
+    }
+    front.window.close();
+
+    // Mobile back (no __ankiPortalEnabled): zero portal messages, no note input
+    const mobileSent: string[] = [];
+    const mobileBack = renderTemplate("back", fillFields, undefined, (win) => {
+      for (const [k, v] of saved) {
+        win.sessionStorage.setItem(k, v);
+      }
+      Object.assign(win, { pycmd: (m: string) => mobileSent.push(m) });
+    });
+    expect(mobileSent).toEqual([]);
+    expect(mobileBack.window.document.getElementById("portal-note-input")).toBeNull();
+    mobileBack.window.close();
+
+    // Desktop back (with __ankiPortalEnabled): emits dtp:log_attempt automatically & supports C -> append_note
+    const desktopSent: string[] = [];
+    const desktopBack = renderTemplate("back", fillFields, undefined, (win) => {
+      for (const [k, v] of saved) {
+        win.sessionStorage.setItem(k, v);
+      }
+      Object.assign(win, {
+        pycmd: (m: string) => desktopSent.push(m),
+        __ankiPortalEnabled: true,
+        __ankiPortalState: { cardId: 101, noteId: 202, lapses: 1, reps: 3 },
+      });
+    });
+    const dWin = desktopBack.window as typeof desktopBack.window & {
+      __ankiPortalNoteAppended?: (payload: { notes?: string; appended?: string }) => void;
+    };
+    const dDoc = dWin.document;
+    const attemptMsg = desktopSent.find((m) => m.startsWith("dtp:log_attempt:"));
+    expect(attemptMsg).toBeDefined();
+    const attemptPayload = JSON.parse((attemptMsg || "").slice("dtp:log_attempt:".length));
+    expect(attemptPayload.code).toBe("F-ATT-1");
+    expect(attemptPayload.outcome).toBe("wrong");
+    expect(attemptPayload.items[0]).toEqual({ user: "报文", expected: "FIN", status: "wrong" });
+
+    // Shortcut 'c' focuses mistake-note input; Enter sends dtp:append_note
+    dDoc.dispatchEvent(new dWin.KeyboardEvent("keydown", { key: "c", bubbles: true, cancelable: true }));
+    const noteInput = dDoc.getElementById("portal-note-input") as HTMLInputElement;
+    expect(dDoc.activeElement).toBe(noteInput);
+    noteInput.value = "把第 3 次挥手的 FIN 混成了普通报文";
+    noteInput.dispatchEvent(new dWin.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const noteMsg = desktopSent.find((m) => m.startsWith("dtp:append_note:"));
+    expect(noteMsg).toBeDefined();
+    const notePayload = JSON.parse((noteMsg || "").slice("dtp:append_note:".length));
+    expect(notePayload.note_id).toBe(202);
+    expect(notePayload.text).toBe("把第 3 次挥手的 FIN 混成了普通报文");
+
+    // Callback refreshes notes-panel immediately
+    dWin.__ankiPortalNoteAppended?.({
+      notes: "原解析<br>[错因 12-23] 把第 3 次挥手的 FIN 混成了普通报文",
+      appended: "[错因 12-23] 把第 3 次挥手的 FIN 混成了普通报文",
+    });
+    expect(dDoc.getElementById("notes-panel")?.textContent).toContain("[错因 12-23] 把第 3 次挥手的 FIN 混成了普通报文");
+    desktopBack.window.close();
+  });
+
+  it("renders cross-platform 4-tier priority badges on front and back and omits when untagged", () => {
+    const cases: Array<[string, string, string]> = [
+      ["priority::p0_misconception", "is-p0", "P0 曾误·必盯"],
+      ["priority::p1_exam_core", "is-p1", "P1 必考"],
+      ["priority::p2_union", "is-p2", "P2 并集"],
+      ["priority::p3_extension", "is-p3", "P3 拓展"],
+    ];
+    for (const [tag, cls, label] of cases) {
+      for (const side of ["front", "back"] as const) {
+        const dom = renderTemplate(side, { id: "PRIO-1", tags: `os ${tag}` });
+        const badge = dom.window.document.getElementById("priority-badge");
+        expect(badge).not.toBeNull();
+        expect(badge?.classList.contains(cls)).toBe(true);
+        expect(badge?.textContent).toBe(label);
+        dom.window.close();
+      }
+    }
+
+    const untagged = renderTemplate("front", { id: "PRIO-0", tags: "os" });
+    expect(untagged.window.document.getElementById("priority-badge")).toBeNull();
+    untagged.window.close();
+  });
+
+  it("supports QA desktop self-check logging and renders back-side attempt history strip", () => {
+    const sent: string[] = [];
+    const dom = renderTemplate(
+      "back",
+      { id: "QA-ATT-1", type: "qa", question: "switch() 漏切内核栈会怎样？", answer: "弹出旧进程现场" },
+      undefined,
+      (win) => {
+        Object.assign(win, {
+          pycmd: (m: string) => sent.push(m),
+          __ankiPortalEnabled: true,
+          __ankiPortalState: { cardId: 301, noteId: 401, lapses: 1, reps: 2 },
+        });
+      },
+    );
+    const dWin = dom.window as typeof dom.window & {
+      __ankiPortalShowAttempts?: (payload: {
+        attempts?: Array<{ ts?: string; outcome?: string; items?: Array<{ user?: string; status?: string }> }>;
+      }) => void;
+    };
+    const dDoc = dWin.document;
+
+    // On initial mount with no auto-logged fill/choice draft, requests read_attempts
+    expect(sent.some((m) => m.startsWith("dtp:read_attempts:"))).toBe(true);
+
+    // Clicking "卡壳/答偏" logs self-check attempt and disables both buttons
+    const okBtn = dDoc.getElementById("portal-self-ok") as HTMLButtonElement | null;
+    const missBtn = dDoc.getElementById("portal-self-miss") as HTMLButtonElement | null;
+    expect(okBtn).not.toBeNull();
+    expect(missBtn).not.toBeNull();
+    missBtn?.click();
+    expect(okBtn?.disabled).toBe(true);
+    expect(missBtn?.disabled).toBe(true);
+    const logMsg = sent.find((m) => m.startsWith("dtp:log_attempt:"));
+    expect(logMsg).toBeDefined();
+    const payload = JSON.parse((logMsg || "").slice("dtp:log_attempt:".length));
+    expect(payload.kind).toBe("qa");
+    expect(payload.outcome).toBe("wrong");
+
+    // Host callback renders compact attempt chips cleanly
+    dWin.__ankiPortalShowAttempts?.({
+      attempts: [
+        { ts: "2026-12-23T05:10:00Z", outcome: "wrong", items: [{ user: "自测卡壳/答偏", status: "wrong" }] },
+        { ts: "2026-12-23T06:20:00Z", outcome: "correct", items: [{ user: "自测答对", status: "correct" }] },
+      ],
+    });
+    const strip = dDoc.getElementById("portal-attempts");
+    expect(strip?.classList.contains("hidden")).toBe(false);
+    expect(strip?.querySelectorAll(".attempt-chip")).toHaveLength(2);
+    expect(strip?.textContent).toContain("近期作答 (2)");
+    dom.window.close();
   });
 });

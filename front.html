@@ -180,6 +180,7 @@
       portalUnderstand: "w",
       portalMn: "n",
       portalLeech: "l",
+      portalNote: "c",
       portalCapture: "/"
     }
   };
@@ -388,6 +389,44 @@
       label: typeLabel(kind, answers, extra)
     };
   }
+  function resolveCardPriority(card2) {
+    const tags = card2.tags.map((t) => t.toLowerCase());
+    const rawExtra = typeof card2.extra.priority === "string" ? trim(card2.extra.priority).toLowerCase() : "";
+    if (tags.includes("priority::p0_misconception") || rawExtra === "p0_misconception") {
+      return { tier: "p0", label: "P0 曾误·必盯" };
+    }
+    if (tags.includes("priority::p1_exam_core") || rawExtra === "p1_exam_core") {
+      return { tier: "p1", label: "P1 必考" };
+    }
+    if (tags.includes("priority::p2_union") || rawExtra === "p2_union") {
+      return { tier: "p2", label: "P2 并集" };
+    }
+    if (tags.includes("priority::p3_extension") || rawExtra === "p3_extension") {
+      return { tier: "p3", label: "P3 拓展" };
+    }
+    return null;
+  }
+  function mountPriorityBadge(card2) {
+    const existing = document.getElementById("priority-badge");
+    const info = resolveCardPriority(card2);
+    if (!info) {
+      if (existing) {
+        existing.remove();
+      }
+      return;
+    }
+    let el = existing;
+    if (!el) {
+      el = document.createElement("span");
+      el.id = "priority-badge";
+      const anchor = document.getElementById("card-type") || document.getElementById("card-id");
+      if (anchor && anchor.parentElement) {
+        anchor.parentElement.insertBefore(el, anchor.nextSibling);
+      }
+    }
+    el.className = `priority-badge is-${info.tier}`;
+    el.textContent = info.label;
+  }
   function extractUmbilical(extra) {
     const rawRole = typeof extra.role === "string" ? trim(extra.role).toLowerCase() : "";
     const role = rawRole === "salience" || rawRole === "pain_point" ? rawRole : "";
@@ -594,6 +633,7 @@
       { keys: [SHORTCUTS.back.portalUnderstand.toUpperCase()], label: "无压重讲" },
       { keys: [SHORTCUTS.back.portalMn.toUpperCase()], label: "回 MarginNote 书页" },
       { keys: [SHORTCUTS.back.portalLeech.toUpperCase()], label: "水蛭急救" },
+      { keys: [SHORTCUTS.back.portalNote.toUpperCase()], label: "聚焦补错因输入框（直写卡片 notes 并同步）" },
       { keys: [SHORTCUTS.back.portalCapture, "Esc"], label: "聚焦入池输入框 / 退出焦点" }
     ];
     modal.className = "modal";
@@ -1125,6 +1165,7 @@
   function renderHeader() {
     byId("card-id").textContent = `#${card.id}`;
     byId("card-type").textContent = settings.showType ? card.label : "";
+    mountPriorityBadge(card);
     const badge = document.getElementById("variant-badge");
     if (badge) {
       if (resolvedQuestion.variantTotal > 1) {

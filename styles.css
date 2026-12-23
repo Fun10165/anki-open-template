@@ -189,6 +189,108 @@
   font-weight: 600;
 }
 
+.priority-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.priority-badge.is-p0 {
+  background: rgba(214, 48, 49, 0.14);
+  border-color: rgba(214, 48, 49, 0.36);
+  color: #b71c1c;
+}
+
+.priority-badge.is-p1 {
+  background: rgba(217, 119, 6, 0.14);
+  border-color: rgba(217, 119, 6, 0.34);
+  color: #b45309;
+}
+
+.priority-badge.is-p2 {
+  background: rgba(59, 130, 246, 0.1);
+  border-color: rgba(59, 130, 246, 0.25);
+  color: #1d4ed8;
+}
+
+.priority-badge.is-p3 {
+  background: var(--surface-strong);
+  border-color: var(--line);
+  color: var(--text-soft);
+}
+
+.nightMode .priority-badge.is-p0,
+.night-mode .priority-badge.is-p0,
+.night_mode .priority-badge.is-p0 {
+  background: rgba(243, 139, 168, 0.18);
+  border-color: rgba(243, 139, 168, 0.42);
+  color: #f38ba8;
+}
+
+.nightMode .priority-badge.is-p1,
+.night-mode .priority-badge.is-p1,
+.night_mode .priority-badge.is-p1 {
+  background: rgba(249, 226, 175, 0.16);
+  border-color: rgba(249, 226, 175, 0.36);
+  color: #f9e2af;
+}
+
+.nightMode .priority-badge.is-p2,
+.night-mode .priority-badge.is-p2,
+.night_mode .priority-badge.is-p2 {
+  background: rgba(137, 180, 250, 0.16);
+  border-color: rgba(137, 180, 250, 0.34);
+  color: #89b4fa;
+}
+
+.portal-self-log,
+.portal-attempts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.attempt-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-strong);
+  font-size: 11.5px;
+}
+
+.attempt-chip.is-wrong {
+  border-color: rgba(214, 48, 49, 0.35);
+  color: #b71c1c;
+}
+
+.attempt-chip.is-correct {
+  border-color: rgba(22, 163, 74, 0.35);
+  color: #15803d;
+}
+
+.nightMode .attempt-chip.is-wrong,
+.night-mode .attempt-chip.is-wrong,
+.night_mode .attempt-chip.is-wrong {
+  color: #f38ba8;
+}
+
+.nightMode .attempt-chip.is-correct,
+.night-mode .attempt-chip.is-correct,
+.night_mode .attempt-chip.is-correct {
+  color: #a6e3a1;
+}
+
 .deck-name {
   color: var(--text-soft);
   font-size: 12px;

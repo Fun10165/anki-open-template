@@ -21,6 +21,7 @@ import {
   loadSessionState,
   loadSettings,
   mountAudio,
+  mountPriorityBadge,
   normalizeCard,
   normalizeMasks,
   normalizeMathHtml,
@@ -102,6 +103,7 @@ function parseDraft(raw: string): Record<string, string> {
 function renderHeader(): void {
   byId("card-id").textContent = `#${card.id}`;
   byId("card-type").textContent = settings.showType ? card.label : "";
+  mountPriorityBadge(card);
   const badge = document.getElementById("variant-badge");
   if (badge) {
     if (resolvedQuestion.variantTotal > 1) {

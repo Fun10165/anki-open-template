@@ -124,6 +124,7 @@
       portalUnderstand: "w",
       portalMn: "n",
       portalLeech: "l",
+      portalNote: "c",
       portalCapture: "/"
     }
   };
@@ -330,6 +331,44 @@
       deck: fields.deck,
       label: typeLabel(kind, answers, extra)
     };
+  }
+  function resolveCardPriority(card2) {
+    const tags = card2.tags.map((t) => t.toLowerCase());
+    const rawExtra = typeof card2.extra.priority === "string" ? trim(card2.extra.priority).toLowerCase() : "";
+    if (tags.includes("priority::p0_misconception") || rawExtra === "p0_misconception") {
+      return { tier: "p0", label: "P0 曾误·必盯" };
+    }
+    if (tags.includes("priority::p1_exam_core") || rawExtra === "p1_exam_core") {
+      return { tier: "p1", label: "P1 必考" };
+    }
+    if (tags.includes("priority::p2_union") || rawExtra === "p2_union") {
+      return { tier: "p2", label: "P2 并集" };
+    }
+    if (tags.includes("priority::p3_extension") || rawExtra === "p3_extension") {
+      return { tier: "p3", label: "P3 拓展" };
+    }
+    return null;
+  }
+  function mountPriorityBadge(card2) {
+    const existing = document.getElementById("priority-badge");
+    const info = resolveCardPriority(card2);
+    if (!info) {
+      if (existing) {
+        existing.remove();
+      }
+      return;
+    }
+    let el = existing;
+    if (!el) {
+      el = document.createElement("span");
+      el.id = "priority-badge";
+      const anchor = document.getElementById("card-type") || document.getElementById("card-id");
+      if (anchor && anchor.parentElement) {
+        anchor.parentElement.insertBefore(el, anchor.nextSibling);
+      }
+    }
+    el.className = `priority-badge is-${info.tier}`;
+    el.textContent = info.label;
   }
   function extractUmbilical(extra) {
     const rawRole = typeof extra.role === "string" ? trim(extra.role).toLowerCase() : "";
@@ -559,6 +598,7 @@
       { keys: [SHORTCUTS.back.portalUnderstand.toUpperCase()], label: "无压重讲" },
       { keys: [SHORTCUTS.back.portalMn.toUpperCase()], label: "回 MarginNote 书页" },
       { keys: [SHORTCUTS.back.portalLeech.toUpperCase()], label: "水蛭急救" },
+      { keys: [SHORTCUTS.back.portalNote.toUpperCase()], label: "聚焦补错因输入框（直写卡片 notes 并同步）" },
       { keys: [SHORTCUTS.back.portalCapture, "Esc"], label: "聚焦入池输入框 / 退出焦点" }
     ];
     modal.className = "modal";
@@ -1107,6 +1147,7 @@
   var savedConfidenceRaw = loadSessionState(STORAGE_KEYS.confidencePrefix, stateKey, "");
   var savedConfidence = savedConfidenceRaw === "high" || savedConfidenceRaw === "medium" || savedConfidenceRaw === "low" ? savedConfidenceRaw : "";
   var reviewOutcome = "self";
+  var desktopAttemptLoggedThisTurn = false;
   function parseDraft(raw) {
     try {
       return raw ? JSON.parse(raw) : {};
@@ -1117,6 +1158,7 @@
   function renderHeader() {
     byId("card-id").textContent = `#${card.id}`;
     byId("card-type").textContent = settings.showType ? card.label : "";
+    mountPriorityBadge(card);
     const badge = document.getElementById("variant-badge");
     if (badge) {
       if (resolvedQuestion.variantTotal > 1) {
@@ -1175,18 +1217,50 @@
     } else {
       reviewOutcome = "wrong";
     }
+    if (selectedList.length > 0) {
+      logDesktopAttempt(reviewOutcome, [
+        {
+          user: letters(selectedList),
+          expected: letters(card.answers),
+          status: reviewOutcome
+        }
+      ]);
+    }
     byId("answer-summary").textContent = settings.choiceStats ? `正确答案：${letters(card.answers) || "未作答"} · 你的作答：${letters(selectedList) || "未作答"} · 命中：${hits}/${card.answers.length || 1}` : `正确答案：${letters(card.answers) || "未作答"}`;
+  }
+  function logDesktopAttempt(outcome, items) {
+    var _a, _b;
+    if (!hasDesktopPortalAddon() || items.length === 0) {
+      return;
+    }
+    desktopAttemptLoggedThisTurn = true;
+    sendPortalCommand("log_attempt", {
+      card_id: (_a = portalState == null ? void 0 : portalState.cardId) != null ? _a : 0,
+      note_id: (_b = portalState == null ? void 0 : portalState.noteId) != null ? _b : 0,
+      code: card.id,
+      kind: card.kind,
+      deck: card.deck,
+      topic_repo: umbilical.topicRepo,
+      variant_index: resolvedQuestion.variantIndex,
+      variant_total: resolvedQuestion.variantTotal,
+      confidence: savedConfidence || "",
+      outcome,
+      question: htmlToText(resolvedQuestion.question).slice(0, 140),
+      items
+    });
   }
   function renderFillRows(tokens) {
     let hasAnyDraft = false;
     let allCorrect = tokens.length > 0;
     let hasWrong = false;
+    const items = [];
     const rows = tokens.map((token, index) => {
       const value = fillDraft[String(index + 1)] || "";
       if (trim(value)) {
         hasAnyDraft = true;
       }
       const status = compareFillAnswer(value, token.answer);
+      items.push({ user: trim(value), expected: token.answer, status });
       if (status !== "correct") {
         allCorrect = false;
       }
@@ -1199,12 +1273,15 @@
       return `<div class="result-row"><span class="result-index">空${index + 1}</span><span class="result-user ${statusClass}">${escapeHtml(value || "未填写")}${suffix}</span><span class="result-answer">正确答案：${renderedAnswer}</span></div>`;
     }).join("");
     const outcome = !hasAnyDraft ? "self" : hasWrong ? "wrong" : allCorrect ? "correct" : "self";
-    return { rowsHtml: rows, hasAnyDraft, outcome };
+    return { rowsHtml: rows, hasAnyDraft, outcome, items };
   }
   function renderFill() {
     const tokens = collectClozeTokens(resolvedQuestion.question);
-    const { rowsHtml, outcome } = renderFillRows(tokens);
+    const { rowsHtml, hasAnyDraft, outcome, items } = renderFillRows(tokens);
     reviewOutcome = outcome;
+    if (hasAnyDraft) {
+      logDesktopAttempt(outcome, items);
+    }
     byId("back-interaction").innerHTML = `<div class="result-list">${rowsHtml}</div>`;
     byId("answer-summary").textContent = "填空答案已回显";
   }
@@ -1244,8 +1321,11 @@
     const budget = { count: 0 };
     const tokens = [];
     const treeHtml = `<ul class="mindmap-root">${tree.map((node) => renderMindmapNode(node, 0, budget, tokens)).join("")}</ul>`;
-    const { rowsHtml, hasAnyDraft, outcome } = renderFillRows(tokens);
+    const { rowsHtml, hasAnyDraft, outcome, items } = renderFillRows(tokens);
     reviewOutcome = outcome;
+    if (hasAnyDraft) {
+      logDesktopAttempt(outcome, items);
+    }
     const resultHtml = hasAnyDraft ? `<div class="result-list">${rowsHtml}</div>` : "";
     byId("back-interaction").innerHTML = `${treeHtml}${resultHtml}`;
     byId("answer-summary").textContent = hasAnyDraft ? "思维导图填写已核对" : "思维导图已展开";
@@ -1531,7 +1611,7 @@
     }
   }
   function renderPortalPanel() {
-    var _a;
+    var _a, _b;
     const panel = document.getElementById("portal-panel");
     if (!panel) {
       return;
@@ -1573,6 +1653,7 @@
         `<button class="portal-btn${isLeech ? " portal-btn-danger" : ""}" id="portal-leech-btn" type="button" data-kbd="${SHORTCUTS.back.portalLeech.toUpperCase()}" aria-keyshortcuts="${SHORTCUTS.back.portalLeech}">水蛭急救</button>`
       );
     }
+    const selfLogHtml = card.kind === "qa" || card.kind === "occlusion" ? `<div class="portal-self-log"><span>记录本次自测：</span><button id="portal-self-ok" class="portal-btn" type="button">答对</button><button id="portal-self-miss" class="portal-btn portal-btn-danger" type="button">卡壳/答偏</button></div>` : "";
     panel.className = "portal-panel";
     panel.innerHTML = `
     <div class="portal-head">
@@ -1580,7 +1661,14 @@
       <div class="portal-meta">${escapeHtml(metaParts.join(" · "))}${statusChip}</div>
     </div>
     ${buttons.length ? `<div class="portal-actions">${buttons.join("")}</div>` : ""}
+    ${selfLogHtml}
+    <div id="portal-attempts" class="portal-attempts hidden"></div>
     <pre id="portal-cheatsheet" class="portal-cheatsheet hidden"></pre>
+    <div class="portal-capture portal-note-row">
+      <input id="portal-note-input" class="portal-capture-input" type="text" placeholder="补一句错因？按 C 聚焦，回车直写卡片 notes（随 AnkiWeb 同步到手机）…" aria-keyshortcuts="${SHORTCUTS.back.portalNote}">
+      <button id="portal-note-btn" class="portal-btn" type="button">补错因</button>
+    </div>
+    <div id="portal-note-status" class="portal-capture-status hidden" role="status" aria-live="polite"></div>
     <div class="portal-capture">
       <input id="portal-capture-input" class="portal-capture-input" type="text" placeholder="复习冒出新概念？按 / 聚焦，回车静默入重线池…" aria-keyshortcuts="${SHORTCUTS.back.portalCapture}">
       <button id="portal-capture-btn" class="portal-btn" type="button">入池</button>
@@ -1588,6 +1676,7 @@
     <div id="portal-capture-status" class="portal-capture-status hidden" role="status" aria-live="polite"></div>
   `;
     const cheatsheetEl = document.getElementById("portal-cheatsheet");
+    const attemptsEl = document.getElementById("portal-attempts");
     const portalWindow = window;
     portalWindow.__ankiPortalShowCheatsheet = (text) => {
       if (!cheatsheetEl) {
@@ -1596,6 +1685,108 @@
       cheatsheetEl.textContent = text;
       cheatsheetEl.classList.remove("hidden");
     };
+    portalWindow.__ankiPortalShowAttempts = (payload) => {
+      if (!attemptsEl) {
+        return;
+      }
+      const list = Array.isArray(payload == null ? void 0 : payload.attempts) ? payload.attempts : [];
+      if (list.length === 0) {
+        attemptsEl.className = "portal-attempts hidden";
+        attemptsEl.innerHTML = "";
+        return;
+      }
+      const rows = list.slice(-4).reverse().map((entry) => {
+        const ts = escapeHtml(String(entry.ts || "").slice(5, 16).replace("T", " "));
+        const items = Array.isArray(entry.items) ? entry.items : [];
+        const detail = items.length ? items.map((it) => {
+          const u = trim(String(it.user || ""));
+          const st = String(it.status || "");
+          const badgeText = st === "correct" ? "对" : st === "review" ? "核" : "错";
+          return u ? `「${escapeHtml(u.slice(0, 24))}」(${badgeText})` : `(${badgeText})`;
+        }).join(" / ") : escapeHtml(String(entry.outcome || "self"));
+        const cls = entry.outcome === "wrong" ? "is-wrong" : entry.outcome === "correct" ? "is-correct" : "is-review";
+        return `<span class="attempt-chip ${cls}">${ts} ${detail}</span>`;
+      }).join("");
+      attemptsEl.className = "portal-attempts";
+      attemptsEl.innerHTML = `<span class="attempts-label">近期作答 (${list.length})：</span>${rows}`;
+    };
+    const selfOkBtn = document.getElementById("portal-self-ok");
+    const selfMissBtn = document.getElementById("portal-self-miss");
+    const recordSelfAttempt = (ok) => {
+      logDesktopAttempt(ok ? "correct" : "wrong", [
+        {
+          user: ok ? "自测答对" : "自测卡壳/答偏",
+          expected: (card.answers.join(" / ") || card.kind).slice(0, 80),
+          status: ok ? "correct" : "wrong"
+        }
+      ]);
+      if (selfOkBtn) {
+        selfOkBtn.disabled = true;
+      }
+      if (selfMissBtn) {
+        selfMissBtn.disabled = true;
+      }
+    };
+    if (selfOkBtn) {
+      selfOkBtn.onclick = () => recordSelfAttempt(true);
+    }
+    if (selfMissBtn) {
+      selfMissBtn.onclick = () => recordSelfAttempt(false);
+    }
+    if (!desktopAttemptLoggedThisTurn) {
+      sendPortalCommand("read_attempts", {
+        code: card.id,
+        card_id: (_b = portalState == null ? void 0 : portalState.cardId) != null ? _b : 0,
+        limit: 5
+      });
+    }
+    const noteInput = document.getElementById("portal-note-input");
+    const noteBtn = document.getElementById("portal-note-btn");
+    const noteStatus = document.getElementById("portal-note-status");
+    portalWindow.__ankiPortalNoteAppended = (payload) => {
+      if (payload && typeof payload.notes === "string") {
+        card.notes = payload.notes;
+        renderNotes();
+        queueMathTypeset(["notes-panel"]);
+      }
+      if (noteStatus) {
+        noteStatus.textContent = (payload == null ? void 0 : payload.appended) ? `已写入卡片 notes（同步后手机可见）：${payload.appended}` : "已写入卡片 notes（同步后手机可见）";
+        noteStatus.classList.remove("hidden");
+      }
+    };
+    const submitMistakeNote = () => {
+      var _a2, _b2;
+      if (!noteInput) {
+        return;
+      }
+      const text = trim(noteInput.value);
+      if (!text) {
+        return;
+      }
+      sendPortalCommand("append_note", {
+        note_id: (_a2 = portalState == null ? void 0 : portalState.noteId) != null ? _a2 : 0,
+        card_id: (_b2 = portalState == null ? void 0 : portalState.cardId) != null ? _b2 : 0,
+        code: card.id,
+        deck: card.deck,
+        text
+      });
+      noteInput.value = "";
+      if (noteStatus) {
+        noteStatus.textContent = `正在写入卡片 notes：${text}`;
+        noteStatus.classList.remove("hidden");
+      }
+    };
+    if (noteBtn) {
+      noteBtn.onclick = submitMistakeNote;
+    }
+    if (noteInput) {
+      noteInput.onkeydown = (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          submitMistakeNote();
+        }
+      };
+    }
     const cheatsheetBtn = document.getElementById("portal-cheatsheet-btn");
     if (cheatsheetBtn) {
       cheatsheetBtn.onclick = () => {
@@ -1705,6 +1896,14 @@
       if (key === SHORTCUTS.common.help) {
         event.preventDefault();
         toggleShortcutHelpModal("back");
+        return;
+      }
+      if (key === SHORTCUTS.back.portalNote) {
+        const input = document.getElementById("portal-note-input");
+        if (input) {
+          event.preventDefault();
+          input.focus();
+        }
         return;
       }
       if (key === SHORTCUTS.back.portalCapture) {

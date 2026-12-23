@@ -99,12 +99,26 @@ export interface ResolvedQuestion {
 
 export type ConfidenceLevel = "high" | "medium" | "low";
 
+export interface CardPriorityBadge {
+  tier: "p0" | "p1" | "p2" | "p3";
+  label: string;
+}
+
+export interface AttemptHistoryEntry {
+  ts?: string;
+  outcome?: string;
+  confidence?: string;
+  items?: Array<{ user?: string; expected?: string; status?: string }>;
+}
+
 interface PortalWindow extends Window {
   pycmd?: (message: string) => void;
   __ankiPortalEnabled?: boolean;
   __ankiPortalState?: PortalCardState;
   __ankiPortalShowCheatsheet?: (text: string) => void;
   __ankiPortalShowSource?: (payload: string | { text?: string; origin?: string }) => void;
+  __ankiPortalNoteAppended?: (payload: { notes?: string; appended?: string }) => void;
+  __ankiPortalShowAttempts?: (payload: { attempts?: AttemptHistoryEntry[] }) => void;
   __ankiOpenTemplateKeydown?: (event: KeyboardEvent) => void;
 }
 
@@ -141,6 +155,7 @@ export const SHORTCUTS = {
     portalUnderstand: "w",
     portalMn: "n",
     portalLeech: "l",
+    portalNote: "c",
     portalCapture: "/",
   },
 } as const;
@@ -397,6 +412,48 @@ export function normalizeCard(fields: TemplateFields): CardData {
     deck: fields.deck,
     label: typeLabel(kind, answers, extra),
   };
+}
+
+export function resolveCardPriority(
+  card: Pick<CardData, "tags" | "extra">,
+): CardPriorityBadge | null {
+  const tags = card.tags.map((t) => t.toLowerCase());
+  const rawExtra = typeof card.extra.priority === "string" ? trim(card.extra.priority).toLowerCase() : "";
+  if (tags.includes("priority::p0_misconception") || rawExtra === "p0_misconception") {
+    return { tier: "p0", label: "P0 曾误·必盯" };
+  }
+  if (tags.includes("priority::p1_exam_core") || rawExtra === "p1_exam_core") {
+    return { tier: "p1", label: "P1 必考" };
+  }
+  if (tags.includes("priority::p2_union") || rawExtra === "p2_union") {
+    return { tier: "p2", label: "P2 并集" };
+  }
+  if (tags.includes("priority::p3_extension") || rawExtra === "p3_extension") {
+    return { tier: "p3", label: "P3 拓展" };
+  }
+  return null;
+}
+
+export function mountPriorityBadge(card: Pick<CardData, "tags" | "extra">): void {
+  const existing = document.getElementById("priority-badge");
+  const info = resolveCardPriority(card);
+  if (!info) {
+    if (existing) {
+      existing.remove();
+    }
+    return;
+  }
+  let el = existing;
+  if (!el) {
+    el = document.createElement("span");
+    el.id = "priority-badge";
+    const anchor = document.getElementById("card-type") || document.getElementById("card-id");
+    if (anchor && anchor.parentElement) {
+      anchor.parentElement.insertBefore(el, anchor.nextSibling);
+    }
+  }
+  el.className = `priority-badge is-${info.tier}`;
+  el.textContent = info.label;
 }
 
 export function extractUmbilical(extra: Record<string, unknown>): CardUmbilical {
@@ -670,6 +727,7 @@ export function toggleShortcutHelpModal(side: "front" | "back"): void {
     { keys: [SHORTCUTS.back.portalUnderstand.toUpperCase()], label: "无压重讲" },
     { keys: [SHORTCUTS.back.portalMn.toUpperCase()], label: "回 MarginNote 书页" },
     { keys: [SHORTCUTS.back.portalLeech.toUpperCase()], label: "水蛭急救" },
+    { keys: [SHORTCUTS.back.portalNote.toUpperCase()], label: "聚焦补错因输入框（直写卡片 notes 并同步）" },
     { keys: [SHORTCUTS.back.portalCapture, "Esc"], label: "聚焦入池输入框 / 退出焦点" },
   ];
 
