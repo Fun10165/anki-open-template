@@ -42,6 +42,7 @@ import {
   splitItems,
   toggleShortcutHelpModal,
   trim,
+  typeLabel,
 } from "./shared";
 
 interface ChoiceOption {
@@ -63,6 +64,11 @@ const stateKey = cardStateKey(card);
 const umbilical = extractUmbilical(card.extra);
 const portalState = getPortalState();
 const resolvedQuestion = resolveQuestionVariant(card, stateKey, "front");
+card.question = resolvedQuestion.question;
+card.options = resolvedQuestion.options;
+card.answers = resolvedQuestion.answers;
+card.notes = resolvedQuestion.notes;
+card.label = typeLabel(card.kind, card.answers, card.extra);
 const savedConfidenceRaw = loadSessionState(STORAGE_KEYS.confidencePrefix, stateKey, "");
 const savedConfidence: ConfidenceLevel | "" =
   savedConfidenceRaw === "high" || savedConfidenceRaw === "medium" || savedConfidenceRaw === "low"

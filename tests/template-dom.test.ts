@@ -796,4 +796,95 @@ describe("generated template field contract", () => {
     expect(strip?.textContent).toContain("近期作答 (2)");
     dom.window.close();
   });
+
+  it("supports structured multi-answer variants for QA and choice cards across front and back", () => {
+    // 1. QA structured variant with its own distinct answer & notes
+    const qaFields: Partial<TemplateFieldValues> = {
+      id: "VAR-STRUCT-QA",
+      type: "qa",
+      question: "Base stem",
+      answer: "Base answer",
+      notes: "Base note",
+      extra: JSON.stringify({
+        variants: [
+          {
+            question: "Reverse stem: why must fault return I_curr?",
+            answer: "Variant-specific answer: faulting instruction has not completed yet.",
+            notes: "Variant-specific note",
+          },
+        ],
+      }),
+    };
+    const qaFront = renderTemplate("front", qaFields, undefined, (win) => {
+      win.Math.random = () => 0.9; // pick index 1
+    });
+    expect(qaFront.window.document.getElementById("prompt")?.textContent).toBe(
+      "Reverse stem: why must fault return I_curr?",
+    );
+    expect(qaFront.window.document.getElementById("variant-badge")?.textContent).toBe("变体 2/2");
+    const qaSaved: Array<[string, string]> = [];
+    for (let i = 0; i < qaFront.window.sessionStorage.length; i += 1) {
+      const k = qaFront.window.sessionStorage.key(i);
+      if (k) {
+        qaSaved.push([k, qaFront.window.sessionStorage.getItem(k) || ""]);
+      }
+    }
+    qaFront.window.close();
+
+    const qaBack = renderTemplate("back", qaFields, undefined, (win) => {
+      for (const [k, v] of qaSaved) {
+        win.sessionStorage.setItem(k, v);
+      }
+    });
+    expect(qaBack.window.document.getElementById("back-interaction")?.textContent).toContain(
+      "Variant-specific answer: faulting instruction has not completed yet.",
+    );
+    expect(qaBack.window.document.getElementById("back-interaction")?.textContent).not.toContain("Base answer");
+    expect(qaBack.window.document.getElementById("notes-panel")?.textContent).toContain("Variant-specific note");
+    expect(qaBack.window.document.getElementById("notes-panel")?.textContent).toContain("Base note");
+    qaBack.window.close();
+
+    // 2. Choice structured variant with its own distinct options & keyed answer
+    const chFields: Partial<TemplateFieldValues> = {
+      id: "VAR-STRUCT-CH",
+      type: "choice",
+      question: "Base choice question",
+      options: "Base A||Base B",
+      answer: "1",
+      extra: JSON.stringify({
+        variants: [
+          {
+            question: "Variant choice question",
+            options: ["Alt Opt 1", "Alt Opt 2", "Alt Opt 3"],
+            answer: "3",
+          },
+        ],
+      }),
+    };
+    const chFront = renderTemplate("front", chFields, { autoFlip: false }, (win) => {
+      win.Math.random = () => 0.9;
+    });
+    const opts = chFront.window.document.querySelectorAll<HTMLButtonElement>(".option-card");
+    expect(opts).toHaveLength(3);
+    expect(opts[2].textContent).toContain("Alt Opt 3");
+    opts[2].click();
+    const chSaved: Array<[string, string]> = [];
+    for (let i = 0; i < chFront.window.sessionStorage.length; i += 1) {
+      const k = chFront.window.sessionStorage.key(i);
+      if (k) {
+        chSaved.push([k, chFront.window.sessionStorage.getItem(k) || ""]);
+      }
+    }
+    chFront.window.close();
+
+    const chBack = renderTemplate("back", chFields, undefined, (win) => {
+      for (const [k, v] of chSaved) {
+        win.sessionStorage.setItem(k, v);
+      }
+    });
+    expect(chBack.window.document.querySelectorAll(".result-card")).toHaveLength(3);
+    expect(chBack.window.document.querySelector(".result-card.is-correct")?.textContent).toContain("Alt Opt 3");
+    expect(chBack.window.document.getElementById("answer-summary")?.textContent).toContain("正确答案：C");
+    chBack.window.close();
+  });
 });

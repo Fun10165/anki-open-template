@@ -42,6 +42,7 @@ import {
   splitItems,
   toggleShortcutHelpModal,
   trim,
+  typeLabel,
 } from "./shared";
 
 interface ChoiceOption {
@@ -55,6 +56,11 @@ const stateKey = cardStateKey(card);
 const umbilical = extractUmbilical(card.extra);
 const portalState = getPortalState();
 const resolvedQuestion = resolveQuestionVariant(card, stateKey, "back");
+card.question = resolvedQuestion.question;
+card.options = resolvedQuestion.options;
+card.answers = resolvedQuestion.answers;
+card.notes = resolvedQuestion.notes;
+card.label = typeLabel(card.kind, card.answers, card.extra);
 const selectedList = splitItems(loadSessionState(STORAGE_KEYS.selectedPrefix, stateKey, ""));
 const fillDraft = parseDraft(loadSessionState(STORAGE_KEYS.fillPrefix, stateKey, "{}"));
 const visibleMasks = listToFlagMap(splitItems(loadSessionState(STORAGE_KEYS.occlusionPrefix, stateKey, "")));
@@ -768,7 +774,9 @@ function renderPortalPanel(): void {
   const noteStatus = document.getElementById("portal-note-status");
   portalWindow.__ankiPortalNoteAppended = (payload) => {
     if (payload && typeof payload.notes === "string") {
-      card.notes = payload.notes;
+      card.notes = resolvedQuestion.variantNotes
+        ? `${resolvedQuestion.variantNotes}<br>${payload.notes}`
+        : payload.notes;
       renderNotes();
       queueMathTypeset(["notes-panel"]);
     }

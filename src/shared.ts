@@ -79,13 +79,20 @@ export interface CardSourceBacklink {
   excerpt: string;
 }
 
+export interface CardVariantSpec {
+  question: string;
+  options?: string[];
+  answers?: string[];
+  notes?: string;
+}
+
 export interface CardUmbilical {
   topicRepo: string;
   commit: string;
   subskill: string;
   mnLink: string;
   role: "salience" | "pain_point" | "";
-  variants: string[];
+  variants: CardVariantSpec[];
   clozeMode: "all" | "random_one";
   disableScaffold: boolean;
   source: CardSourceBacklink | null;
@@ -93,6 +100,10 @@ export interface CardUmbilical {
 
 export interface ResolvedQuestion {
   question: string;
+  options: string[];
+  answers: string[];
+  notes: string;
+  variantNotes: string;
   variantIndex: number;
   variantTotal: number;
 }
@@ -459,12 +470,46 @@ export function mountPriorityBadge(card: Pick<CardData, "tags" | "extra">): void
 export function extractUmbilical(extra: Record<string, unknown>): CardUmbilical {
   const rawRole = typeof extra.role === "string" ? trim(extra.role).toLowerCase() : "";
   const role: CardUmbilical["role"] = rawRole === "salience" || rawRole === "pain_point" ? rawRole : "";
-  const variants = Array.isArray(extra.variants)
-    ? extra.variants
-      .filter((item): item is string => typeof item === "string")
-      .map((item) => trim(item))
-      .filter(Boolean)
-    : [];
+  const variants: CardVariantSpec[] = [];
+  if (Array.isArray(extra.variants)) {
+    for (const item of extra.variants) {
+      if (typeof item === "string") {
+        const q = trim(item);
+        if (q) {
+          variants.push({ question: q });
+        }
+        continue;
+      }
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const obj = item as Record<string, unknown>;
+        const q = typeof obj.question === "string" ? trim(obj.question) : "";
+        if (!q) {
+          continue;
+        }
+        const spec: CardVariantSpec = { question: q };
+        if (typeof obj.answer === "string" && trim(obj.answer)) {
+          spec.answers = splitItems(obj.answer);
+        } else if (Array.isArray(obj.answer)) {
+          const arr = obj.answer.map((v) => trim(v)).filter(Boolean);
+          if (arr.length) {
+            spec.answers = arr;
+          }
+        }
+        if (typeof obj.options === "string" && trim(obj.options)) {
+          spec.options = splitItems(obj.options);
+        } else if (Array.isArray(obj.options)) {
+          const arr = obj.options.map((v) => trim(v)).filter(Boolean);
+          if (arr.length) {
+            spec.options = arr;
+          }
+        }
+        if (typeof obj.notes === "string" && trim(obj.notes)) {
+          spec.notes = trim(obj.notes);
+        }
+        variants.push(spec);
+      }
+    }
+  }
   const commit = typeof extra.commit === "string" ? trim(extra.commit) : "";
   let source: CardSourceBacklink | null = null;
   if (extra.source && typeof extra.source === "object" && !Array.isArray(extra.source)) {
@@ -545,41 +590,80 @@ export function expandRandomOneCloze(question: string): string[] {
   });
 }
 
+function mergeVariantNotes(baseNotes: string, variantNotes: string): string {
+  const cleanVariant = trim(variantNotes);
+  const cleanBase = trim(baseNotes);
+  if (!cleanVariant) {
+    return baseNotes;
+  }
+  if (!cleanBase) {
+    return cleanVariant;
+  }
+  return `${cleanVariant}<br>${cleanBase}`;
+}
+
 export function resolveQuestionVariant(
-  card: Pick<CardData, "kind" | "question" | "extra">,
+  card: Pick<CardData, "kind" | "question" | "options" | "answers" | "notes" | "extra">,
   stateKey: string,
   mode: "front" | "back",
 ): ResolvedQuestion {
   const umbilical = extractUmbilical(card.extra);
-  let pool: string[];
+  const baseEntry: Omit<ResolvedQuestion, "variantIndex" | "variantTotal"> = {
+    question: card.question,
+    options: card.options,
+    answers: card.answers,
+    notes: card.notes,
+    variantNotes: "",
+  };
+  let pool: Array<Omit<ResolvedQuestion, "variantIndex" | "variantTotal">>;
   if (card.kind === "fill") {
-    const validVariants = umbilical.variants.filter((item) => collectClozeTokens(item).length > 0);
-    const basePool = [card.question, ...validVariants];
+    const validVariants = umbilical.variants.filter((item) => collectClozeTokens(item.question).length > 0);
+    const stemEntries: Array<Omit<ResolvedQuestion, "variantIndex" | "variantTotal">> = [
+      baseEntry,
+      ...validVariants.map((item) => ({
+        question: item.question,
+        options: card.options,
+        answers: item.answers && item.answers.length ? item.answers : card.answers,
+        notes: mergeVariantNotes(card.notes, item.notes || ""),
+        variantNotes: item.notes || "",
+      })),
+    ];
     if (umbilical.clozeMode === "random_one") {
       pool = [];
-      basePool.forEach((item) => {
-        expandRandomOneCloze(item).forEach((expanded) => pool.push(expanded));
+      stemEntries.forEach((entry) => {
+        expandRandomOneCloze(entry.question).forEach((expanded) => {
+          pool.push({ ...entry, question: expanded });
+        });
       });
     } else {
-      pool = basePool;
+      pool = stemEntries;
     }
   } else {
-    pool = [card.question, ...umbilical.variants];
+    pool = [
+      baseEntry,
+      ...umbilical.variants.map((item) => ({
+        question: item.question,
+        options: item.options && item.options.length ? item.options : card.options,
+        answers: item.answers && item.answers.length ? item.answers : card.answers,
+        notes: mergeVariantNotes(card.notes, item.notes || ""),
+        variantNotes: item.notes || "",
+      })),
+    ];
   }
   if (pool.length <= 1) {
-    return { question: card.question, variantIndex: 0, variantTotal: 1 };
+    return { ...baseEntry, variantIndex: 0, variantTotal: 1 };
   }
   const storedRaw = loadSessionState(STORAGE_KEYS.variantPrefix, stateKey, "");
   const storedIndex = storedRaw ? Number.parseInt(storedRaw, 10) : Number.NaN;
   if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < pool.length) {
-    return { question: pool[storedIndex], variantIndex: storedIndex, variantTotal: pool.length };
+    return { ...pool[storedIndex], variantIndex: storedIndex, variantTotal: pool.length };
   }
   if (mode === "front") {
     const picked = Math.floor(Math.random() * pool.length);
     saveSessionState(STORAGE_KEYS.variantPrefix, stateKey, String(picked));
-    return { question: pool[picked], variantIndex: picked, variantTotal: pool.length };
+    return { ...pool[picked], variantIndex: picked, variantTotal: pool.length };
   }
-  return { question: pool[0], variantIndex: 0, variantTotal: pool.length };
+  return { ...pool[0], variantIndex: 0, variantTotal: pool.length };
 }
 
 export function getPortalState(): PortalCardState | null {

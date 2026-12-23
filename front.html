@@ -430,7 +430,46 @@
   function extractUmbilical(extra) {
     const rawRole = typeof extra.role === "string" ? trim(extra.role).toLowerCase() : "";
     const role = rawRole === "salience" || rawRole === "pain_point" ? rawRole : "";
-    const variants = Array.isArray(extra.variants) ? extra.variants.filter((item) => typeof item === "string").map((item) => trim(item)).filter(Boolean) : [];
+    const variants = [];
+    if (Array.isArray(extra.variants)) {
+      for (const item of extra.variants) {
+        if (typeof item === "string") {
+          const q = trim(item);
+          if (q) {
+            variants.push({ question: q });
+          }
+          continue;
+        }
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          const obj = item;
+          const q = typeof obj.question === "string" ? trim(obj.question) : "";
+          if (!q) {
+            continue;
+          }
+          const spec = { question: q };
+          if (typeof obj.answer === "string" && trim(obj.answer)) {
+            spec.answers = splitItems(obj.answer);
+          } else if (Array.isArray(obj.answer)) {
+            const arr = obj.answer.map((v) => trim(v)).filter(Boolean);
+            if (arr.length) {
+              spec.answers = arr;
+            }
+          }
+          if (typeof obj.options === "string" && trim(obj.options)) {
+            spec.options = splitItems(obj.options);
+          } else if (Array.isArray(obj.options)) {
+            const arr = obj.options.map((v) => trim(v)).filter(Boolean);
+            if (arr.length) {
+              spec.options = arr;
+            }
+          }
+          if (typeof obj.notes === "string" && trim(obj.notes)) {
+            spec.notes = trim(obj.notes);
+          }
+          variants.push(spec);
+        }
+      }
+    }
     const commit = typeof extra.commit === "string" ? trim(extra.commit) : "";
     let source = null;
     if (extra.source && typeof extra.source === "object" && !Array.isArray(extra.source)) {
@@ -498,37 +537,75 @@
       return out;
     });
   }
+  function mergeVariantNotes(baseNotes, variantNotes) {
+    const cleanVariant = trim(variantNotes);
+    const cleanBase = trim(baseNotes);
+    if (!cleanVariant) {
+      return baseNotes;
+    }
+    if (!cleanBase) {
+      return cleanVariant;
+    }
+    return `${cleanVariant}<br>${cleanBase}`;
+  }
   function resolveQuestionVariant(card2, stateKey2, mode) {
     const umbilical2 = extractUmbilical(card2.extra);
+    const baseEntry = {
+      question: card2.question,
+      options: card2.options,
+      answers: card2.answers,
+      notes: card2.notes,
+      variantNotes: ""
+    };
     let pool;
     if (card2.kind === "fill") {
-      const validVariants = umbilical2.variants.filter((item) => collectClozeTokens(item).length > 0);
-      const basePool = [card2.question, ...validVariants];
+      const validVariants = umbilical2.variants.filter((item) => collectClozeTokens(item.question).length > 0);
+      const stemEntries = [
+        baseEntry,
+        ...validVariants.map((item) => ({
+          question: item.question,
+          options: card2.options,
+          answers: item.answers && item.answers.length ? item.answers : card2.answers,
+          notes: mergeVariantNotes(card2.notes, item.notes || ""),
+          variantNotes: item.notes || ""
+        }))
+      ];
       if (umbilical2.clozeMode === "random_one") {
         pool = [];
-        basePool.forEach((item) => {
-          expandRandomOneCloze(item).forEach((expanded) => pool.push(expanded));
+        stemEntries.forEach((entry) => {
+          expandRandomOneCloze(entry.question).forEach((expanded) => {
+            pool.push({ ...entry, question: expanded });
+          });
         });
       } else {
-        pool = basePool;
+        pool = stemEntries;
       }
     } else {
-      pool = [card2.question, ...umbilical2.variants];
+      pool = [
+        baseEntry,
+        ...umbilical2.variants.map((item) => ({
+          question: item.question,
+          options: item.options && item.options.length ? item.options : card2.options,
+          answers: item.answers && item.answers.length ? item.answers : card2.answers,
+          notes: mergeVariantNotes(card2.notes, item.notes || ""),
+          variantNotes: item.notes || ""
+        }))
+      ];
     }
     if (pool.length <= 1) {
-      return { question: card2.question, variantIndex: 0, variantTotal: 1 };
+      return { ...baseEntry, variantIndex: 0, variantTotal: 1 };
     }
     const storedRaw = loadSessionState(STORAGE_KEYS.variantPrefix, stateKey2, "");
     const storedIndex = storedRaw ? Number.parseInt(storedRaw, 10) : Number.NaN;
     if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < pool.length) {
-      return { question: pool[storedIndex], variantIndex: storedIndex, variantTotal: pool.length };
+      return { ...pool[storedIndex], variantIndex: storedIndex, variantTotal: pool.length };
     }
     if (mode === "front") {
       const picked = Math.floor(Math.random() * pool.length);
       saveSessionState(STORAGE_KEYS.variantPrefix, stateKey2, String(picked));
-      return { question: pool[picked], variantIndex: picked, variantTotal: pool.length };
+      return { ...pool[picked], variantIndex: picked, variantTotal: pool.length };
     }
-    return { question: pool[0], variantIndex: 0, variantTotal: pool.length };
+    return { ...pool[0], variantIndex: 0, variantTotal: pool.length };
   }
   function getPortalState() {
     const portalWindow = window;
@@ -1137,6 +1214,11 @@
   var umbilical = extractUmbilical(card.extra);
   var portalState = getPortalState();
   var resolvedQuestion = resolveQuestionVariant(card, stateKey, "front");
+  card.question = resolvedQuestion.question;
+  card.options = resolvedQuestion.options;
+  card.answers = resolvedQuestion.answers;
+  card.notes = resolvedQuestion.notes;
+  card.label = typeLabel(card.kind, card.answers, card.extra);
   var savedConfidenceRaw = loadSessionState(STORAGE_KEYS.confidencePrefix, stateKey, "");
   var savedConfidence = savedConfidenceRaw === "high" || savedConfidenceRaw === "medium" || savedConfidenceRaw === "low" ? savedConfidenceRaw : "";
   var state = {
